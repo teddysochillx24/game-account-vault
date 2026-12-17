@@ -29,6 +29,7 @@ interface AccountFormModalProps {
   activeGame: GameType;
   existingGameAccounts: GameAccount[];
   editingAccount: GameAccount | null;
+  prefillSkinDraft?: { ownedSkinIds: string[]; reportedTotalSkins?: number } | null;
   skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
@@ -42,6 +43,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   activeGame,
   existingGameAccounts,
   editingAccount,
+  prefillSkinDraft,
   skinCatalog,
   nowMs,
   onClose,
@@ -99,14 +101,16 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setPhoneChangeDate('');
       setEmail('');
       setAuthenticatorSecret('');
-      setOwnedSkinIds([]);
-      setReportedTotalSkinsText('');
+      setOwnedSkinIds(prefillSkinDraft?.ownedSkinIds || []);
+      setReportedTotalSkinsText(
+        prefillSkinDraft?.reportedTotalSkins ? String(prefillSkinDraft.reportedTotalSkins) : ''
+      );
       setIsSold(false);
     }
     setShowSmartBox(false);
     setSmartRawText('');
     setErrorMsg('');
-  }, [editingAccount, activeGame, visible]);
+  }, [editingAccount, prefillSkinDraft, activeGame, visible]);
 
   // Kiểm tra trùng STT trong cùng 1 game để cảnh báo sớm tránh tìm nhầm
   const parsedSttNum = parseInt(sttText.trim(), 10);

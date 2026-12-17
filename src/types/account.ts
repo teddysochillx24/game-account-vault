@@ -66,6 +66,13 @@ export type AccountDraft = Omit<GameAccount, 'id' | 'createdAt' | 'updatedAt'>;
 
 export type FilterStatus = 'all' | 'available' | 'sold';
 
+export interface SkinValuationRates {
+  sssPriceK: number;
+  animePriceK: number;
+  ssPriceK: number;
+  otherPriceK: number;
+}
+
 export interface VaultSettings {
   biometricEnabled: boolean;
   pinEnabled: boolean;
@@ -77,6 +84,12 @@ export interface VaultSettings {
   preferredIcon: AppIconKey;
   lastAutoBackupAt?: number;
   lastCloudSyncAt?: number;
+  /** Đường dẫn web kiểm tra skin gần nhất do người dùng tự nhập */
+  skinCheckerWebUrl?: string;
+  /** Danh sách đường dẫn web kiểm tra skin đã lưu */
+  skinCheckerBookmarks?: string[];
+  /** Đơn giá định giá nhanh (nghìn VNĐ/skin) theo từng bậc */
+  skinValuationRates?: SkinValuationRates;
 }
 
 export interface AutoSnapshotMeta {

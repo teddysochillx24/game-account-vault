@@ -17,6 +17,7 @@ interface GameHubScreenProps {
   canLock: boolean;
   onSelectGame: (game: GameType) => void;
   onQuickAddGame: (game: GameType) => void;
+  onOpenSkinChecker: () => void;
   onOpenSettings: () => void;
   onOpenGoogle: () => void;
   onOpenUpdate: () => void;
@@ -31,6 +32,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   canLock,
   onSelectGame,
   onQuickAddGame,
+  onOpenSkinChecker,
   onOpenSettings,
   onOpenGoogle,
   onOpenUpdate,
@@ -198,6 +200,30 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
             <Ionicons name="add-circle-outline" size={17} color="#0B1120" />
             <Text style={styles.quickAddText}>Nhập Acc Free Fire</Text>
           </Pressable>
+        </View>
+      </Pressable>
+
+      {/* THẺ CHUYÊN BIỆT: KIỂM TRA & ĐỊNH GIÁ SKIN LIÊN QUÂN (TÁCH RIÊNG) */}
+      <Pressable
+        onPress={onOpenSkinChecker}
+        style={({ pressed }) => [
+          styles.checkerCard,
+          pressed && { opacity: 0.9 },
+        ]}
+      >
+        <View style={styles.checkerIconWrap}>
+          <Ionicons name="sparkles" size={24} color="#38BDF8" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.checkerTag}>CÔNG CỤ ĐỊNH GIÁ TÁCH RIÊNG</Text>
+          <Text style={styles.checkerTitle}>Kiểm Tra & Định Giá Skin</Text>
+          <Text style={styles.checkerSub}>
+            Mở Web Check riêng • Quét ảnh game • Thống kê SSS / SS / Anime VIP
+          </Text>
+        </View>
+        <View style={styles.checkerGoPill}>
+          <Text style={styles.checkerGoText}>Mở</Text>
+          <Ionicons name="arrow-forward" size={14} color="#0B1120" />
         </View>
       </Pressable>
 
@@ -385,5 +411,56 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: 'center',
     marginTop: 12,
+  },
+  checkerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#131C31',
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(56, 189, 248, 0.45)',
+  },
+  checkerIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: 'rgba(56, 189, 248, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkerTag: {
+    color: '#38BDF8',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 2,
+  },
+  checkerTitle: {
+    color: '#F8FAFC',
+    fontSize: 17,
+    fontWeight: '900',
+    marginBottom: 2,
+  },
+  checkerSub: {
+    color: '#94A3B8',
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  checkerGoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#38BDF8',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  checkerGoText: {
+    color: '#0B1120',
+    fontSize: 12,
+    fontWeight: '800',
   },
 });

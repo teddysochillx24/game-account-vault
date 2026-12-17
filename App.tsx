@@ -23,6 +23,7 @@ import { GameHubScreen } from './src/components/GameHubScreen';
 import { GoogleAuthModal } from './src/components/GoogleAuthModal';
 import { LockScreen } from './src/components/LockScreen';
 import { SettingsModal } from './src/components/SettingsModal';
+import { SkinCheckerScreen } from './src/components/SkinCheckerScreen';
 import { UpdateModal } from './src/components/UpdateModal';
 import { generateId } from './src/services/cryptoService';
 import {
@@ -63,7 +64,12 @@ function VaultApp() {
 
   // Phân luồng 2 tựa game: null = màn hình Chọn Game (Liên Quân / Free Fire)
   const [activeGame, setActiveGame] = useState<GameType | null>(null);
+  const [skinCheckerActive, setSkinCheckerActive] = useState(false);
   const [formTargetGame, setFormTargetGame] = useState<GameType>('lienquan');
+  const [prefillSkinDraft, setPrefillSkinDraft] = useState<{
+    ownedSkinIds: string[];
+    reportedTotalSkins?: number;
+  } | null>(null);
 
   // Bộ lọc & sắp xếp theo STT từ thấp nhất đến cao nhất (mặc định stt_asc)
   const [searchQuery, setSearchQuery] = useState('');
@@ -236,6 +242,7 @@ function VaultApp() {
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
+    setPrefillSkinDraft(null);
     await persistAccountsWithAutoBackup(updated);
   };
 
@@ -246,6 +253,7 @@ function VaultApp() {
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
+    setPrefillSkinDraft(null);
     await persistAccountsWithAutoBackup(updated);
   };
 
@@ -392,7 +400,24 @@ function VaultApp() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="light" />
 
-      {activeGame === null ? (
+      {skinCheckerActive ? (
+        <SkinCheckerScreen
+          catalog={skinCatalog}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          onRefreshSkinCatalog={handleRefreshSkinCatalog}
+          onSaveToVault={(ownedSkinIds, reportedTotalSkins) => {
+            setSkinCheckerActive(false);
+            setActiveGame('lienquan');
+            setFormTargetGame('lienquan');
+            setEditingAccount(null);
+            setPrefillSkinDraft({ ownedSkinIds, reportedTotalSkins });
+            setFormVisible(true);
+          }}
+          onBack={() => setSkinCheckerActive(false)}
+          onToast={showToast}
+        />
+      ) : activeGame === null ? (
         /* MÀN HÌNH PHÂN LUỒNG 2 TỰA GAME NGAY TỪ ĐẦU */
         <GameHubScreen
           accounts={accounts}
@@ -410,8 +435,10 @@ function VaultApp() {
             setActiveGame(game);
             setFormTargetGame(game);
             setEditingAccount(null);
+            setPrefillSkinDraft(null);
             setFormVisible(true);
           }}
+          onOpenSkinChecker={() => setSkinCheckerActive(true)}
           onOpenSettings={() => setSettingsVisible(true)}
           onOpenGoogle={() => {
             setIsFirstOnboarding(false);
@@ -464,6 +491,14 @@ function VaultApp() {
             </View>
 
             <View style={styles.headerActions}>
+              {activeGame === 'lienquan' && (
+                <Pressable
+                  onPress={() => setSkinCheckerActive(true)}
+                  style={styles.iconActionBtn}
+                >
+                  <Ionicons name="sparkles-outline" size={18} color="#38BDF8" />
+                </Pressable>
+              )}
               <Pressable
                 onPress={() => setSettingsVisible(true)}
                 style={styles.iconActionBtn}
@@ -475,6 +510,7 @@ function VaultApp() {
                 onPress={() => {
                   setFormTargetGame(activeGame);
                   setEditingAccount(null);
+                  setPrefillSkinDraft(null);
                   setFormVisible(true);
                 }}
                 style={({ pressed }) => [
@@ -634,11 +670,13 @@ function VaultApp() {
         activeGame={formTargetGame}
         existingGameAccounts={accounts}
         editingAccount={editingAccount}
+        prefillSkinDraft={prefillSkinDraft}
         skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => {
           setFormVisible(false);
           setEditingAccount(null);
+          setPrefillSkinDraft(null);
         }}
         onSave={handleSaveAccount}
         onRefreshSkinCatalog={handleRefreshSkinCatalog}

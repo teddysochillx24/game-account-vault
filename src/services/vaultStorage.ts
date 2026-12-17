@@ -33,6 +33,14 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   autoLockOnBackground: true,
   hasSeenAuthOnboarding: false,
   preferredIcon: 'Default',
+  skinCheckerWebUrl: '',
+  skinCheckerBookmarks: ['https://lienquan.garena.vn'],
+  skinValuationRates: {
+    sssPriceK: 350,
+    animePriceK: 250,
+    ssPriceK: 60,
+    otherPriceK: 5,
+  },
 };
 
 interface LegacyV1Account {

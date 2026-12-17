@@ -2,10 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
-  Image,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -15,10 +13,14 @@ import {
   normalizeVietnameseText,
   summarizeAccountSkins,
 } from '../services/skinCatalogService';
-import { GameAccount, GameSkinItem, SkinTier } from '../types/account';
-import { getTierVisual } from './SkinPickerModal';
-
-type ShowcaseFilter = 'all' | SkinTier;
+import { GameAccount, GameSkinItem } from '../types/account';
+import {
+  ShowcaseFilter,
+  SkinShowcaseCard,
+  SkinSummaryDashboard,
+  SkinTierFilterBar,
+  SkinZoomModal,
+} from './SkinShowcaseParts';
 
 interface AccountSkinsModalProps {
   visible: boolean;
@@ -103,47 +105,11 @@ export const AccountSkinsModal: React.FC<AccountSkinsModalProps> = ({
           </Pressable>
         </View>
 
-        {/* Bảng tổng hợp 4 chỉ số theo yêu cầu */}
-        <View style={styles.dashboardCard}>
-          <View style={styles.totalRow}>
-            <View>
-              <Text style={styles.totalTitle}>Tổng trang phục hiện có</Text>
-              <Text style={styles.totalGameSub}>
-                Tổng skin toàn game hiện nay: {summary.totalGameSkins} trang phục
-              </Text>
-            </View>
-            <Text style={styles.totalBigNum}>
-              {summary.displayTotal}
-              <Text style={styles.totalSlash}>/{summary.totalGameSkins}</Text>
-            </Text>
-          </View>
-
-          <View style={styles.tierCardsRow}>
-            <TierStatBox
-              title="SSS"
-              count={summary.sssCount}
-              color="#F59E0B"
-              active={filterTier === 'sss'}
-              onPress={() => setFilterTier((p) => (p === 'sss' ? 'all' : 'sss'))}
-            />
-            <TierStatBox
-              title="SS"
-              count={summary.ssCount}
-              color="#C084FC"
-              active={filterTier === 'ss'}
-              onPress={() => setFilterTier((p) => (p === 'ss' ? 'all' : 'ss'))}
-            />
-            <TierStatBox
-              title="Anime VIP"
-              count={summary.animeVipCount}
-              color="#EC4899"
-              active={filterTier === 'anime_vip'}
-              onPress={() =>
-                setFilterTier((p) => (p === 'anime_vip' ? 'all' : 'anime_vip'))
-              }
-            />
-          </View>
-        </View>
+        <SkinSummaryDashboard
+          summary={summary}
+          filterTier={filterTier}
+          onToggleTier={(t) => setFilterTier((p) => (p === t ? 'all' : t))}
+        />
 
         {/* Tìm kiếm + Copy danh sách skin */}
         <View style={styles.searchRow}>
@@ -168,45 +134,11 @@ export const AccountSkinsModal: React.FC<AccountSkinsModalProps> = ({
           </Pressable>
         </View>
 
-        {/* Tab lọc nhanh */}
-        <View style={{ maxHeight: 42 }}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterTabsRow}
-          >
-            <FilterPill
-              label={`Tất cả (${summary.ownedCount})`}
-              active={filterTier === 'all'}
-              color="#38BDF8"
-              onPress={() => setFilterTier('all')}
-            />
-            <FilterPill
-              label={`SSS (${summary.sssCount})`}
-              active={filterTier === 'sss'}
-              color="#F59E0B"
-              onPress={() => setFilterTier('sss')}
-            />
-            <FilterPill
-              label={`SS (${summary.ssCount})`}
-              active={filterTier === 'ss'}
-              color="#C084FC"
-              onPress={() => setFilterTier('ss')}
-            />
-            <FilterPill
-              label={`Anime VIP (${summary.animeVipCount})`}
-              active={filterTier === 'anime_vip'}
-              color="#EC4899"
-              onPress={() => setFilterTier('anime_vip')}
-            />
-            <FilterPill
-              label={`Khác (${summary.otherCount})`}
-              active={filterTier === 'other'}
-              color="#94A3B8"
-              onPress={() => setFilterTier('other')}
-            />
-          </ScrollView>
-        </View>
+        <SkinTierFilterBar
+          summary={summary}
+          filterTier={filterTier}
+          onSelectTier={setFilterTier}
+        />
 
         {/* Lưới hình ảnh & tên trang phục */}
         <FlatList
@@ -215,48 +147,9 @@ export const AccountSkinsModal: React.FC<AccountSkinsModalProps> = ({
           numColumns={2}
           columnWrapperStyle={styles.gridRow}
           contentContainerStyle={styles.gridContent}
-          renderItem={({ item }) => {
-            const tierMeta = getTierVisual(item.tier);
-            return (
-              <Pressable
-                onPress={() => setZoomSkin(item)}
-                style={[styles.skinCard, { borderColor: tierMeta.color }]}
-              >
-                <View style={styles.imageWrap}>
-                  {item.thumb ? (
-                    <Image
-                      source={{ uri: item.thumb }}
-                      style={styles.skinImg}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <View style={styles.noImg}>
-                      <Ionicons name="image-outline" size={24} color="#475569" />
-                    </View>
-                  )}
-                  <View
-                    style={[
-                      styles.badge,
-                      { backgroundColor: tierMeta.badgeBg, borderColor: tierMeta.color },
-                    ]}
-                  >
-                    <Text style={[styles.badgeText, { color: tierMeta.color }]}>
-                      {tierMeta.short}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.cardFooter}>
-                  <Text style={styles.skinName} numberOfLines={2}>
-                    {item.name}
-                  </Text>
-                  <Text style={styles.skinSub} numberOfLines={1}>
-                    {item.subLabel}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          }}
+          renderItem={({ item }) => (
+            <SkinShowcaseCard item={item} onPress={() => setZoomSkin(item)} />
+          )}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
               <Ionicons name="shirt-outline" size={38} color="#475569" />
@@ -277,69 +170,11 @@ export const AccountSkinsModal: React.FC<AccountSkinsModalProps> = ({
           }
         />
 
-        {/* Modal phóng to ảnh nền (Splash Art) khi chạm vào skin */}
-        <Modal
-          visible={zoomSkin !== null}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setZoomSkin(null)}
-        >
-          <Pressable style={styles.zoomBackdrop} onPress={() => setZoomSkin(null)}>
-            {zoomSkin && (
-              <View style={styles.zoomCard}>
-                <Image
-                  source={{ uri: zoomSkin.splash || zoomSkin.thumb }}
-                  style={styles.zoomImg}
-                  resizeMode="contain"
-                />
-                <Text style={styles.zoomTitle}>{zoomSkin.name}</Text>
-                <Text style={styles.zoomSub}>
-                  Tướng {zoomSkin.hero} • {zoomSkin.subLabel}
-                </Text>
-              </View>
-            )}
-          </Pressable>
-        </Modal>
+        <SkinZoomModal skin={zoomSkin} onClose={() => setZoomSkin(null)} />
       </View>
     </Modal>
   );
 };
-
-const TierStatBox: React.FC<{
-  title: string;
-  count: number;
-  color: string;
-  active: boolean;
-  onPress: () => void;
-}> = ({ title, count, color, active, onPress }) => (
-  <Pressable
-    onPress={onPress}
-    style={[
-      styles.tierBox,
-      active && { borderColor: color, backgroundColor: 'rgba(255,255,255,0.05)' },
-    ]}
-  >
-    <Text style={[styles.tierBoxCount, { color }]}>{count}</Text>
-    <Text style={styles.tierBoxLabel}>{title}</Text>
-  </Pressable>
-);
-
-const FilterPill: React.FC<{
-  label: string;
-  active: boolean;
-  color: string;
-  onPress: () => void;
-}> = ({ label, active, color, onPress }) => (
-  <Pressable
-    onPress={onPress}
-    style={[
-      styles.filterPill,
-      active && { borderColor: color, backgroundColor: '#1E293B' },
-    ]}
-  >
-    <Text style={[styles.filterPillText, active && { color }]}>{label}</Text>
-  </Pressable>
-);
 
 const styles = StyleSheet.create({
   container: {
@@ -380,67 +215,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
-  dashboardCard: {
-    margin: 14,
-    marginBottom: 10,
-    backgroundColor: '#131C31',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    padding: 14,
-  },
-  totalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-    gap: 10,
-  },
-  totalTitle: {
-    color: '#F8FAFC',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  totalGameSub: {
-    color: '#64748B',
-    fontSize: 11,
-    marginTop: 2,
-  },
-  totalBigNum: {
-    color: '#38BDF8',
-    fontSize: 22,
-    fontWeight: '900',
-    fontVariant: ['tabular-nums'],
-  },
-  totalSlash: {
-    color: '#64748B',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  tierCardsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  tierBox: {
-    flex: 1,
-    backgroundColor: '#0B1120',
-    borderRadius: 12,
-    borderWidth: 1.5,
-    borderColor: '#1E293B',
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  tierBoxCount: {
-    fontSize: 20,
-    fontWeight: '900',
-    fontVariant: ['tabular-nums'],
-  },
-  tierBoxLabel: {
-    color: '#CBD5E1',
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 2,
-  },
   searchRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -480,83 +254,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
-  filterTabsRow: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    gap: 7,
-    alignItems: 'center',
-  },
-  filterPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-  },
-  filterPillText: {
-    color: '#94A3B8',
-    fontSize: 11,
-    fontWeight: '700',
-  },
   gridContent: {
     padding: 14,
     paddingBottom: 42,
   },
   gridRow: {
     gap: 10,
-  },
-  skinCard: {
-    flex: 1,
-    backgroundColor: '#131C31',
-    borderRadius: 14,
-    borderWidth: 1,
-    overflow: 'hidden',
-    marginBottom: 10,
-  },
-  imageWrap: {
-    width: '100%',
-    height: 118,
-    backgroundColor: '#0F172A',
-    position: 'relative',
-  },
-  skinImg: {
-    width: '100%',
-    height: '100%',
-  },
-  noImg: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badge: {
-    position: 'absolute',
-    top: 7,
-    left: 7,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  badgeText: {
-    fontSize: 9,
-    fontWeight: '900',
-  },
-  cardFooter: {
-    padding: 9,
-  },
-  skinName: {
-    color: '#F8FAFC',
-    fontSize: 12,
-    fontWeight: '700',
-    lineHeight: 16,
-    minHeight: 32,
-  },
-  skinSub: {
-    color: '#64748B',
-    fontSize: 10,
-    fontWeight: '600',
-    marginTop: 3,
   },
   emptyBox: {
     alignItems: 'center',
@@ -582,34 +285,5 @@ const styles = StyleSheet.create({
     color: '#0B1120',
     fontSize: 13,
     fontWeight: '800',
-  },
-  zoomBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.92)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  zoomCard: {
-    width: '100%',
-    alignItems: 'center',
-  },
-  zoomImg: {
-    width: '100%',
-    height: 320,
-    borderRadius: 16,
-    marginBottom: 14,
-  },
-  zoomTitle: {
-    color: '#F8FAFC',
-    fontSize: 19,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  zoomSub: {
-    color: '#38BDF8',
-    fontSize: 13,
-    fontWeight: '600',
-    marginTop: 4,
   },
 });

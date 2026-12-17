@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import bundledSkinsJson from '../data/lienquanSkins.json';
-import { GameSkinItem, SkinTier } from '../types/account';
+import { GameSkinItem, SkinTier, SkinValuationRates } from '../types/account';
 
 const SKIN_CACHE_FILE = 'lq_skins_catalog_v1.json';
 const WEB_SKIN_CACHE_KEY = '__lq_skins_catalog_v1';
@@ -410,4 +410,146 @@ export function matchSkinsFromText(
     matched: Array.from(matchedMap.values()),
     unmatchedLines,
   };
+}
+
+/**
+ * Quét & nhận diện trang phục từ văn bản trang web hoặc kết quả OCR ảnh chụp màn hình.
+ * Tự động ghép 2 dòng liền kề (VD: tên tướng ở dòng trên + tên skin ở dòng dưới)
+ * và tách tổng số skin hiển thị trên hồ sơ nếu có.
+ */
+export function scanSkinsFromMixedText(
+  rawText: string,
+  catalog: GameSkinItem[]
+): {
+  matched: GameSkinItem[];
+  reportedTotal?: number;
+  unmatchedCount: number;
+} {
+  const matchedMap = new Map<string, GameSkinItem>();
+
+  const direct = matchSkinsFromText(rawText, catalog);
+  for (const s of direct.matched) {
+    matchedMap.set(s.id, s);
+  }
+
+  // Ghép các cặp dòng liền kề cho trường hợp OCR/Web tách tên tướng và tên trang phục thành 2 dòng
+  const rawLines = rawText
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 2);
+  if (rawLines.length >= 2) {
+    const pairedLines: string[] = [];
+    for (let i = 0; i < rawLines.length - 1; i++) {
+      if (rawLines[i].length <= 28 && rawLines[i + 1].length <= 42) {
+        pairedLines.push(`${rawLines[i]} ${rawLines[i + 1]}`);
+      }
+    }
+    if (pairedLines.length > 0) {
+      const paired = matchSkinsFromText(pairedLines.join('\n'), catalog);
+      for (const s of paired.matched) {
+        matchedMap.set(s.id, s);
+      }
+    }
+  }
+
+  // Quét trực tiếp cụm tên đầy đủ trong toàn bộ nội dung trang web/OCR
+  const paddedNormDoc = ` ${normalizeVietnameseText(rawText)} `;
+  if (paddedNormDoc.length > 8) {
+    for (const skin of catalog) {
+      if (matchedMap.has(skin.id)) continue;
+      const normName = normalizeVietnameseText(skin.name);
+      if (normName.length >= 7 && paddedNormDoc.includes(` ${normName} `)) {
+        matchedMap.set(skin.id, skin);
+      }
+    }
+  }
+
+  // Tự động nhận diện tổng số skin hiển thị trên hồ sơ/web (VD: "245 / 1130" hoặc "Tổng skin: 245")
+  let reportedTotal: number | undefined;
+  const slashMatch = rawText.match(/\b(\d{1,4})\s*\/\s*(?:1\d{3}|[89]\d{2})\b/);
+  if (slashMatch) {
+    const val = parseInt(slashMatch[1], 10);
+    if (Number.isFinite(val) && val > 0 && val <= 3000) {
+      reportedTotal = val;
+    }
+  }
+  if (reportedTotal === undefined) {
+    const labelMatch = rawText.match(
+      /(?:tổng\s*(?:số\s*)?(?:skin|trang\s*phục)|sở\s*hữu)\s*[:=]?\s*(\d{1,4})/i
+    );
+    if (labelMatch) {
+      const val = parseInt(labelMatch[1], 10);
+      if (Number.isFinite(val) && val > 0 && val <= 3000) {
+        reportedTotal = val;
+      }
+    }
+  }
+
+  return {
+    matched: Array.from(matchedMap.values()),
+    reportedTotal,
+    unmatchedCount: direct.unmatchedLines.length,
+  };
+}
+
+export const DEFAULT_SKIN_VALUATION_RATES: SkinValuationRates = {
+  sssPriceK: 350,
+  animePriceK: 250,
+  ssPriceK: 60,
+  otherPriceK: 5,
+};
+
+export interface SkinValuationBreakdown {
+  sssValueK: number;
+  animeValueK: number;
+  ssValueK: number;
+  otherValueK: number;
+  totalEstimatedK: number;
+  buyLowK: number;
+  buyHighK: number;
+  effectiveOtherCount: number;
+}
+
+/**
+ * Ước tính giá trị mua/bán tham khảo của tài khoản Liên Quân dựa trên số skin từng bậc.
+ */
+export function estimateAccountValuation(
+  summary: SkinSummaryStats,
+  ratesInput?: Partial<SkinValuationRates>
+): SkinValuationBreakdown {
+  const rates: SkinValuationRates = {
+    sssPriceK: ratesInput?.sssPriceK ?? DEFAULT_SKIN_VALUATION_RATES.sssPriceK,
+    animePriceK: ratesInput?.animePriceK ?? DEFAULT_SKIN_VALUATION_RATES.animePriceK,
+    ssPriceK: ratesInput?.ssPriceK ?? DEFAULT_SKIN_VALUATION_RATES.ssPriceK,
+    otherPriceK: ratesInput?.otherPriceK ?? DEFAULT_SKIN_VALUATION_RATES.otherPriceK,
+  };
+
+  const vipCount = summary.sssCount + summary.animeVipCount + summary.ssCount;
+  const effectiveOtherCount = Math.max(
+    summary.otherCount,
+    Math.max(0, summary.displayTotal - vipCount)
+  );
+
+  const sssValueK = summary.sssCount * rates.sssPriceK;
+  const animeValueK = summary.animeVipCount * rates.animePriceK;
+  const ssValueK = summary.ssCount * rates.ssPriceK;
+  const otherValueK = effectiveOtherCount * rates.otherPriceK;
+  const totalEstimatedK = sssValueK + animeValueK + ssValueK + otherValueK;
+
+  return {
+    sssValueK,
+    animeValueK,
+    ssValueK,
+    otherValueK,
+    totalEstimatedK,
+    buyLowK: Math.round((totalEstimatedK * 0.65) / 10) * 10,
+    buyHighK: Math.round((totalEstimatedK * 0.78) / 10) * 10,
+    effectiveOtherCount,
+  };
+}
+
+export function formatVndFromK(amountK: number): string {
+  const safe = Math.max(0, Math.round(amountK));
+  if (safe === 0) return '0đ';
+  return `${(safe * 1000).toLocaleString('vi-VN')}đ`;
 }
