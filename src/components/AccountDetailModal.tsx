@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { GAME_LABELS, GameAccount } from '../types/account';
+import { getPhoneChangeStatus } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { TotpBadge } from './TotpBadge';
 
@@ -44,12 +45,18 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const gameTheme = GAME_LABELS[account.game];
   const hasTotp = account.authenticatorSecret.trim().length > 0;
   const totp = hasTotp ? generateTotp(account.authenticatorSecret, nowMs) : null;
+  const phoneChangeStatus = getPhoneChangeStatus(account.phoneChangeDate, nowMs);
 
   const formatRawRecord = () => {
+    const phoneLine = account.phone
+      ? account.phoneChangeDate
+        ? `${account.phone} ${account.phoneChangeDate}`
+        : account.phone
+      : '(Chưa có SĐT)';
     const lines = [
       `[${gameTheme.name} - STT #${account.stt}]`,
       `${account.username} - ${account.password}`,
-      account.phone || '(Chưa có SĐT)',
+      phoneLine,
       account.email || '(Chưa có Email)',
       account.authenticatorSecret || '(Không có 2FA)',
       `Tình trạng: ${account.isSold ? 'Đã bán' : 'Chưa bán'}`,
@@ -63,7 +70,13 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       `Tài khoản: ${account.username}`,
       `Mật khẩu: ${account.password}`,
     ];
-    if (account.phone.trim()) lines.push(`Số điện thoại: ${account.phone}`);
+    if (account.phone.trim()) {
+      lines.push(
+        account.phoneChangeDate
+          ? `Số điện thoại: ${account.phone} (Ngày đổi số: ${account.phoneChangeDate})`
+          : `Số điện thoại: ${account.phone}`
+      );
+    }
     if (account.email.trim()) lines.push(`Email: ${account.email}`);
     if (totp?.isValid) {
       lines.push(`Mã 2FA hiện tại: ${totp.code}`);
@@ -214,6 +227,20 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                   : undefined
               }
             />
+
+            {account.phoneChangeDate ? (
+              <>
+                <View style={styles.divider} />
+                <FieldRow
+                  icon="calendar-outline"
+                  label="Ngày đến hạn đổi số cho khách"
+                  value={phoneChangeStatus ? phoneChangeStatus.statusText : account.phoneChangeDate}
+                  onCopy={() =>
+                    onCopyText('Ngày đổi số', account.phoneChangeDate || '')
+                  }
+                />
+              </>
+            ) : null}
 
             <View style={styles.divider} />
 

@@ -15,7 +15,7 @@ export const GAME_LABELS: Record<GameType, { name: string; short: string; accent
   },
 };
 
-export type SortOrder = 'stt_asc' | 'stt_desc' | 'newest';
+export type SortOrder = 'stt_asc' | 'stt_desc' | 'change_date_asc' | 'newest';
 
 export type AppIconKey = 'Default' | 'LienQuan' | 'FreeFire' | 'GoldVip' | 'Minimal' | 'Stealth';
 
@@ -29,8 +29,10 @@ export interface GameAccount {
   username: string;
   /** Mật khẩu đăng nhập */
   password: string;
-  /** Số điện thoại đăng ký / liên kết */
+  /** Số điện thoại đăng ký / liên kết (10 số đầu) */
   phone: string;
+  /** Ngày/tháng đến hạn đổi số điện thoại cho khách (DD/MM) */
+  phoneChangeDate?: string;
   /** Email đăng ký / liên kết */
   email: string;
   /** Secret Key 2FA (Base32 hoặc link otpauth://) */

@@ -27,6 +27,7 @@ import { UpdateModal } from './src/components/UpdateModal';
 import { generateId } from './src/services/cryptoService';
 import { getCurrentGoogleUser } from './src/services/supabaseService';
 import { checkAppUpdates } from './src/services/updateService';
+import { getPhoneChangeStatus } from './src/utils/phoneParser';
 import {
   DEFAULT_SETTINGS,
   loadVaultAccounts,
@@ -270,7 +271,13 @@ function VaultApp() {
 
   const cycleSortOrder = () => {
     setSortOrder((prev) =>
-      prev === 'stt_asc' ? 'stt_desc' : prev === 'stt_desc' ? 'newest' : 'stt_asc'
+      prev === 'stt_asc'
+        ? 'stt_desc'
+        : prev === 'stt_desc'
+          ? 'change_date_asc'
+          : prev === 'change_date_asc'
+            ? 'newest'
+            : 'stt_asc'
     );
   };
 
@@ -279,7 +286,9 @@ function VaultApp() {
       ? 'STT: Thấp → Cao'
       : sortOrder === 'stt_desc'
         ? 'STT: Cao → Thấp'
-        : 'Mới thêm';
+        : sortOrder === 'change_date_asc'
+          ? 'Hạn đổi số'
+          : 'Mới thêm';
 
   const currentGameAccounts = useMemo(() => {
     if (!activeGame) return [];
@@ -308,6 +317,7 @@ function VaultApp() {
         sttMatch ||
         acc.username.toLowerCase().includes(q) ||
         acc.phone.toLowerCase().includes(q) ||
+        (acc.phoneChangeDate || '').toLowerCase().includes(q) ||
         acc.email.toLowerCase().includes(q)
       );
     });
@@ -319,9 +329,14 @@ function VaultApp() {
       if (sortOrder === 'stt_desc') {
         return a.stt !== b.stt ? b.stt - a.stt : b.createdAt - a.createdAt;
       }
+      if (sortOrder === 'change_date_asc') {
+        const da = getPhoneChangeStatus(a.phoneChangeDate, nowMs)?.diffDays ?? 999999;
+        const db = getPhoneChangeStatus(b.phoneChangeDate, nowMs)?.diffDays ?? 999999;
+        return da !== db ? da - db : a.stt - b.stt;
+      }
       return b.createdAt - a.createdAt;
     });
-  }, [currentGameAccounts, filterStatus, searchQuery, sortOrder]);
+  }, [currentGameAccounts, filterStatus, searchQuery, sortOrder, nowMs]);
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? null,

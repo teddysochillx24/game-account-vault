@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GAME_LABELS, GameAccount } from '../types/account';
+import { getPhoneChangeStatus } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { TotpBadge } from './TotpBadge';
 
@@ -23,6 +24,7 @@ export const AccountCard: React.FC<AccountCardProps> = ({
   const hasTotp = account.authenticatorSecret.trim().length > 0;
   const totp = hasTotp ? generateTotp(account.authenticatorSecret, nowMs) : null;
   const gameTheme = GAME_LABELS[account.game];
+  const changeStatus = getPhoneChangeStatus(account.phoneChangeDate, nowMs);
 
   return (
     <Pressable
@@ -82,6 +84,37 @@ export const AccountCard: React.FC<AccountCardProps> = ({
             </View>
           ) : (
             <Text style={styles.noContactText}>Chưa gắn SĐT / Email</Text>
+          )}
+
+          {changeStatus && (
+            <View
+              style={[
+                styles.changeDateBadge,
+                changeStatus.tone === 'waiting'
+                  ? styles.changeDateWaiting
+                  : styles.changeDateReady,
+              ]}
+            >
+              <Ionicons
+                name={
+                  changeStatus.tone === 'waiting'
+                    ? 'time-outline'
+                    : 'checkmark-circle-outline'
+                }
+                size={12}
+                color={changeStatus.tone === 'waiting' ? '#FBBF24' : '#34D399'}
+              />
+              <Text
+                style={[
+                  styles.changeDateText,
+                  {
+                    color: changeStatus.tone === 'waiting' ? '#FDE68A' : '#6EE7B7',
+                  },
+                ]}
+              >
+                {changeStatus.statusText}
+              </Text>
+            </View>
           )}
         </View>
 
@@ -215,6 +248,29 @@ const styles = StyleSheet.create({
     color: '#475569',
     fontSize: 12,
     marginTop: 3,
+  },
+  changeDateBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 7,
+    borderWidth: 1,
+    marginTop: 5,
+  },
+  changeDateWaiting: {
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderColor: 'rgba(245, 158, 11, 0.3)',
+  },
+  changeDateReady: {
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+  },
+  changeDateText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   statusBadge: {
     flexDirection: 'row',

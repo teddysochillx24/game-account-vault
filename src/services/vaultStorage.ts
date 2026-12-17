@@ -18,6 +18,7 @@ import {
   encryptLocalVault,
 } from './cryptoService';
 import { syncVaultToGoogleCloud } from './supabaseService';
+import { normalizeChangeDate, parsePhoneAndChangeDate } from '../utils/phoneParser';
 
 const VAULT_FILENAME = 'game_accounts_vault_v1.enc';
 const AUTO_BACKUP_DIR = 'auto_backups_v2';
@@ -42,6 +43,7 @@ interface LegacyV1Account {
   username: string;
   password: string;
   phone: string;
+  phoneChangeDate?: string;
   email: string;
   authenticatorSecret: string;
   isSold: boolean;
@@ -50,7 +52,7 @@ interface LegacyV1Account {
 }
 
 /**
- * Chuẩn hóa & tự động nâng cấp dữ liệu từ bản v1.0 sang v1.1 (phân luồng Liên Quân / Free Fire + STT).
+ * Chuẩn hóa & tự động nâng cấp dữ liệu từ bản v1.0 sang v1.1 (phân luồng Liên Quân / Free Fire + STT + ngày đổi số).
  */
 export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount[] {
   const counters: Record<GameType, number> = {
@@ -74,13 +76,17 @@ export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount
       counters[game] = stt + 1;
     }
 
+    const parsedPhone = parsePhoneAndChangeDate(item.phone || '');
+    const rawChangeDate = item.phoneChangeDate || parsedPhone.phoneChangeDate || '';
+
     return {
       id: item.id,
       game,
       stt,
       username: item.username || '',
       password: item.password || '',
-      phone: item.phone || '',
+      phone: parsedPhone.phone,
+      phoneChangeDate: rawChangeDate ? normalizeChangeDate(rawChangeDate) : '',
       email: item.email || '',
       authenticatorSecret: item.authenticatorSecret || '',
       isSold: Boolean(item.isSold),

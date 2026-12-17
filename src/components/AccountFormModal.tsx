@@ -14,6 +14,11 @@ import {
   View,
 } from 'react-native';
 import { AccountDraft, GAME_LABELS, GameAccount, GameType } from '../types/account';
+import {
+  getPhoneChangeStatus,
+  normalizeChangeDate,
+  parsePhoneAndChangeDate,
+} from '../utils/phoneParser';
 import { parseSmartAccountText } from '../utils/smartPaste';
 import { generateTotp } from '../utils/totp';
 
@@ -43,6 +48,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
+  const [phoneChangeDate, setPhoneChangeDate] = useState('');
   const [email, setEmail] = useState('');
   const [authenticatorSecret, setAuthenticatorSecret] = useState('');
   const [isSold, setIsSold] = useState(false);
@@ -67,6 +73,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setUsername(editingAccount.username);
       setPassword(editingAccount.password);
       setPhone(editingAccount.phone);
+      setPhoneChangeDate(editingAccount.phoneChangeDate || '');
       setEmail(editingAccount.email);
       setAuthenticatorSecret(editingAccount.authenticatorSecret);
       setIsSold(editingAccount.isSold);
@@ -76,6 +83,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setUsername('');
       setPassword('');
       setPhone('');
+      setPhoneChangeDate('');
       setEmail('');
       setAuthenticatorSecret('');
       setIsSold(false);
@@ -116,6 +124,10 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     }
     if (parsed.phone) {
       setPhone(parsed.phone);
+      count++;
+    }
+    if (parsed.phoneChangeDate) {
+      setPhoneChangeDate(parsed.phoneChangeDate);
       count++;
     }
     if (parsed.email) {
@@ -164,13 +176,19 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       return;
     }
 
+    const parsedPhone = parsePhoneAndChangeDate(phone);
+    const finalChangeDate = phoneChangeDate.trim()
+      ? normalizeChangeDate(phoneChangeDate)
+      : parsedPhone.phoneChangeDate;
+
     onSave(
       {
         game,
         stt: sttNumber,
         username: username.trim(),
         password: password.trim(),
-        phone: phone.trim(),
+        phone: parsedPhone.phone,
+        phoneChangeDate: finalChangeDate,
         email: email.trim(),
         authenticatorSecret: authenticatorSecret.trim(),
         isSold,
@@ -179,6 +197,14 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     );
     onClose();
   };
+
+  const livePhoneSplit = parsePhoneAndChangeDate(phone);
+  const effectiveChangeDate = phoneChangeDate.trim()
+    ? normalizeChangeDate(phoneChangeDate)
+    : livePhoneSplit.phoneChangeDate;
+  const phoneChangeStatus = effectiveChangeDate
+    ? getPhoneChangeStatus(effectiveChangeDate, nowMs)
+    : null;
 
   const previewTotp = authenticatorSecret.trim()
     ? generateTotp(authenticatorSecret, nowMs)
@@ -391,16 +417,53 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </Pressable>
           </View>
 
-          {/* 2. Số điện thoại */}
-          <Text style={styles.inputLabel}>Số điện thoại</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="VD: 0912345678 hoặc Trắng thông tin"
-            placeholderTextColor="#475569"
-            keyboardType="default"
-            value={phone}
-            onChangeText={setPhone}
-          />
+          {/* 2. Số điện thoại + Ngày đến hạn đổi số */}
+          <Text style={styles.inputLabel}>
+            Số điện thoại (10 số đầu) + Hạn đổi số (tùy chọn)
+          </Text>
+          <View style={styles.phoneRow}>
+            <TextInput
+              style={[styles.input, { flex: 1.5, marginBottom: 0 }]}
+              placeholder="VD: 0935099123 28/12"
+              placeholderTextColor="#475569"
+              keyboardType="default"
+              value={phone}
+              onChangeText={setPhone}
+              onBlur={() => {
+                const split = parsePhoneAndChangeDate(phone);
+                if (split.phoneChangeDate) {
+                  setPhone(split.phone);
+                  if (!phoneChangeDate.trim()) {
+                    setPhoneChangeDate(split.phoneChangeDate);
+                  }
+                }
+              }}
+            />
+            <TextInput
+              style={[styles.input, { flex: 0.9, marginBottom: 0, textAlign: 'center' }]}
+              placeholder="Ngày đổi (28/12)"
+              placeholderTextColor="#475569"
+              keyboardType="numbers-and-punctuation"
+              maxLength={10}
+              value={phoneChangeDate}
+              onChangeText={setPhoneChangeDate}
+              onBlur={() => {
+                if (phoneChangeDate.trim()) {
+                  setPhoneChangeDate(normalizeChangeDate(phoneChangeDate));
+                }
+              }}
+            />
+          </View>
+
+          {(livePhoneSplit.phoneChangeDate !== '' || phoneChangeStatus !== null) && (
+            <View style={styles.phonePreviewPill}>
+              <Ionicons name="calendar-outline" size={15} color="#FBBF24" />
+              <Text style={styles.phonePreviewText}>
+                SĐT: <Text style={{ color: '#F8FAFC', fontWeight: '800' }}>{livePhoneSplit.phone || phone}</Text>
+                {phoneChangeStatus ? ` • ${phoneChangeStatus.statusText}` : ''}
+              </Text>
+            </View>
+          )}
 
           {/* 3. Email */}
           <Text style={styles.inputLabel}>Email</Text>
@@ -701,6 +764,29 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     fontSize: 15,
     marginBottom: 14,
+  },
+  phoneRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  phonePreviewPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(245, 158, 11, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.3)',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    marginTop: -6,
+    marginBottom: 14,
+  },
+  phonePreviewText: {
+    color: '#FDE68A',
+    fontSize: 12,
+    flex: 1,
   },
   passwordInputWrap: {
     flexDirection: 'row',
