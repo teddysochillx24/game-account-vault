@@ -19,6 +19,21 @@ export type SortOrder = 'stt_asc' | 'stt_desc' | 'change_date_asc' | 'newest';
 
 export type AppIconKey = 'Default' | 'LienQuan' | 'FreeFire' | 'GoldVip' | 'Minimal' | 'Stealth';
 
+export type SkinTier = 'sss' | 'ss' | 'anime_vip' | 'other';
+
+export interface GameSkinItem {
+  id: string;
+  hero: string;
+  heroSlug: string;
+  name: string;
+  shortName: string;
+  tier: SkinTier;
+  subLabel: string;
+  thumb: string;
+  splash: string;
+  rarityIcon?: string;
+}
+
 export interface GameAccount {
   id: string;
   /** Phân luồng cố định 2 tựa game: Liên Quân Mobile hoặc Free Fire */
@@ -37,6 +52,10 @@ export interface GameAccount {
   email: string;
   /** Secret Key 2FA (Base32 hoặc link otpauth://) */
   authenticatorSecret: string;
+  /** Danh sách ID trang phục hiện có của tài khoản Liên Quân */
+  ownedSkinIds?: string[];
+  /** Tổng số skin hiển thị trên hồ sơ (tùy chọn nếu người dùng chỉ tick các skin VIP) */
+  reportedTotalSkins?: number;
   /** Tình trạng đã bán: true = Đã bán, false = Chưa bán */
   isSold: boolean;
   createdAt: number;

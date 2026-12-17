@@ -46,6 +46,8 @@ interface LegacyV1Account {
   phoneChangeDate?: string;
   email: string;
   authenticatorSecret: string;
+  ownedSkinIds?: string[];
+  reportedTotalSkins?: number;
   isSold: boolean;
   createdAt: number;
   updatedAt: number;
@@ -89,6 +91,11 @@ export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount
       phoneChangeDate: rawChangeDate ? normalizeChangeDate(rawChangeDate) : '',
       email: item.email || '',
       authenticatorSecret: item.authenticatorSecret || '',
+      ownedSkinIds: Array.isArray(item.ownedSkinIds) ? item.ownedSkinIds : [],
+      reportedTotalSkins:
+        typeof item.reportedTotalSkins === 'number' && Number.isFinite(item.reportedTotalSkins)
+          ? item.reportedTotalSkins
+          : undefined,
       isSold: Boolean(item.isSold),
       createdAt: item.createdAt || Date.now(),
       updatedAt: item.updatedAt || Date.now(),

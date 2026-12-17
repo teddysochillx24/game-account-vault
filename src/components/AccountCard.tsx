@@ -1,13 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GAME_LABELS, GameAccount } from '../types/account';
+import { summarizeAccountSkins } from '../services/skinCatalogService';
+import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
 import { getPhoneChangeStatus } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { TotpBadge } from './TotpBadge';
 
 interface AccountCardProps {
   account: GameAccount;
+  skinCatalog: GameSkinItem[];
   nowMs: number;
   onPress: () => void;
   onCopyText: (label: string, value: string) => void;
@@ -16,6 +18,7 @@ interface AccountCardProps {
 
 export const AccountCard: React.FC<AccountCardProps> = ({
   account,
+  skinCatalog,
   nowMs,
   onPress,
   onCopyText,
@@ -25,6 +28,16 @@ export const AccountCard: React.FC<AccountCardProps> = ({
   const totp = hasTotp ? generateTotp(account.authenticatorSecret, nowMs) : null;
   const gameTheme = GAME_LABELS[account.game];
   const changeStatus = getPhoneChangeStatus(account.phoneChangeDate, nowMs);
+  const skinSummary =
+    account.game === 'lienquan' &&
+    ((account.ownedSkinIds && account.ownedSkinIds.length > 0) ||
+      (account.reportedTotalSkins && account.reportedTotalSkins > 0))
+      ? summarizeAccountSkins(
+          account.ownedSkinIds,
+          skinCatalog,
+          account.reportedTotalSkins
+        )
+      : null;
 
   return (
     <Pressable
@@ -145,6 +158,27 @@ export const AccountCard: React.FC<AccountCardProps> = ({
           </Text>
         </Pressable>
       </View>
+
+      {skinSummary && (
+        <View style={styles.skinSummaryStrip}>
+          <Ionicons name="shirt-outline" size={13} color="#38BDF8" />
+          <Text style={styles.skinSummaryText} numberOfLines={1}>
+            Skin: <Text style={styles.skinTotalNum}>{skinSummary.displayTotal}</Text>
+            {skinSummary.sssCount > 0 ? (
+              <Text style={styles.skinSssNum}> • SSS: {skinSummary.sssCount}</Text>
+            ) : null}
+            {skinSummary.animeVipCount > 0 ? (
+              <Text style={styles.skinAnimeNum}>
+                {' '}
+                • Anime: {skinSummary.animeVipCount}
+              </Text>
+            ) : null}
+            {skinSummary.ssCount > 0 ? (
+              <Text style={styles.skinSsNum}> • SS: {skinSummary.ssCount}</Text>
+            ) : null}
+          </Text>
+        </View>
+      )}
 
       <View style={styles.bottomRow}>
         {totp ? (
@@ -271,6 +305,37 @@ const styles = StyleSheet.create({
   changeDateText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  skinSummaryStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    marginTop: 10,
+  },
+  skinSummaryText: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  skinTotalNum: {
+    color: '#38BDF8',
+    fontWeight: '800',
+  },
+  skinSssNum: {
+    color: '#F59E0B',
+    fontWeight: '800',
+  },
+  skinAnimeNum: {
+    color: '#EC4899',
+    fontWeight: '800',
+  },
+  skinSsNum: {
+    color: '#C084FC',
+    fontWeight: '800',
   },
   statusBadge: {
     flexDirection: 'row',

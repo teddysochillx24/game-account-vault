@@ -25,6 +25,11 @@ import { LockScreen } from './src/components/LockScreen';
 import { SettingsModal } from './src/components/SettingsModal';
 import { UpdateModal } from './src/components/UpdateModal';
 import { generateId } from './src/services/cryptoService';
+import {
+  getBundledSkinCatalog,
+  loadActiveSkinCatalog,
+  refreshSkinCatalogFromRemote,
+} from './src/services/skinCatalogService';
 import { getCurrentGoogleUser } from './src/services/supabaseService';
 import { checkAppUpdates } from './src/services/updateService';
 import { getPhoneChangeStatus } from './src/utils/phoneParser';
@@ -42,6 +47,7 @@ import {
   FilterStatus,
   GAME_LABELS,
   GameAccount,
+  GameSkinItem,
   GameType,
   GoogleUserProfile,
   SortOrder,
@@ -75,6 +81,9 @@ function VaultApp() {
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [googleModalVisible, setGoogleModalVisible] = useState(false);
   const [isFirstOnboarding, setIsFirstOnboarding] = useState(false);
+  const [skinCatalog, setSkinCatalog] = useState<GameSkinItem[]>(() =>
+    getBundledSkinCatalog()
+  );
 
   const [hasUpdate, setHasUpdate] = useState(false);
   const [hasOtaUpdate, setHasOtaUpdate] = useState(false);
@@ -123,15 +132,18 @@ function VaultApp() {
   useEffect(() => {
     (async () => {
       try {
-        const [loadedSettings, loadedAccounts, existingGoogleUser] = await Promise.all([
-          loadVaultSettings(),
-          loadVaultAccounts(),
-          getCurrentGoogleUser().catch(() => null),
-        ]);
+        const [loadedSettings, loadedAccounts, existingGoogleUser, cachedSkins] =
+          await Promise.all([
+            loadVaultSettings(),
+            loadVaultAccounts(),
+            getCurrentGoogleUser().catch(() => null),
+            loadActiveSkinCatalog().catch(() => getBundledSkinCatalog()),
+          ]);
 
         setSettings(loadedSettings);
         setAccounts(loadedAccounts);
         setGoogleUser(existingGoogleUser);
+        setSkinCatalog(cachedSkins);
 
         if (loadedSettings.biometricEnabled || loadedSettings.pinEnabled) {
           setIsLocked(true);
@@ -244,6 +256,19 @@ function VaultApp() {
     }
     await persistAccountsWithAutoBackup(updated);
     showToast('Đã xóa tài khoản');
+  };
+
+  const handleUpdateAccountSkins = async (id: string, skinIds: string[]) => {
+    const updated = accounts.map((acc) =>
+      acc.id === id ? { ...acc, ownedSkinIds: skinIds, updatedAt: Date.now() } : acc
+    );
+    await persistAccountsWithAutoBackup(updated);
+    showToast(`Đã lưu ${skinIds.length} trang phục cho tài khoản`);
+  };
+
+  const handleRefreshSkinCatalog = async () => {
+    const fresh = await refreshSkinCatalogFromRemote();
+    setSkinCatalog(fresh);
   };
 
   const handleUpdateSettings = async (nextSettings: VaultSettings) => {
@@ -532,6 +557,7 @@ function VaultApp() {
             renderItem={({ item }) => (
               <AccountCard
                 account={item}
+                skinCatalog={skinCatalog}
                 nowMs={nowMs}
                 onPress={() => setSelectedAccountId(item.id)}
                 onCopyText={handleCopyText}
@@ -585,6 +611,7 @@ function VaultApp() {
       <AccountDetailModal
         account={selectedAccount}
         visible={selectedAccount !== null}
+        skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => setSelectedAccountId(null)}
         onEdit={(acc) => {
@@ -595,7 +622,10 @@ function VaultApp() {
         }}
         onDelete={handleDeleteAccount}
         onToggleSold={handleToggleSold}
+        onUpdateAccountSkins={handleUpdateAccountSkins}
+        onRefreshSkinCatalog={handleRefreshSkinCatalog}
         onCopyText={handleCopyText}
+        onToast={showToast}
       />
 
       {/* Modal Thêm / Sửa (Không còn ô tên game, có STT tự nhập) */}
@@ -604,12 +634,14 @@ function VaultApp() {
         activeGame={formTargetGame}
         existingGameAccounts={accounts}
         editingAccount={editingAccount}
+        skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => {
           setFormVisible(false);
           setEditingAccount(null);
         }}
         onSave={handleSaveAccount}
+        onRefreshSkinCatalog={handleRefreshSkinCatalog}
         onToast={showToast}
       />
 

@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -11,34 +12,56 @@ import {
   Text,
   View,
 } from 'react-native';
-import { GAME_LABELS, GameAccount } from '../types/account';
+import { summarizeAccountSkins } from '../services/skinCatalogService';
+import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
 import { getPhoneChangeStatus } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
+import { AccountSkinsModal } from './AccountSkinsModal';
+import { SkinPickerModal } from './SkinPickerModal';
 import { TotpBadge } from './TotpBadge';
 
 interface AccountDetailModalProps {
   account: GameAccount | null;
   visible: boolean;
+  skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
   onEdit: (account: GameAccount) => void;
   onDelete: (id: string) => void;
   onToggleSold: (id: string) => void;
+  onUpdateAccountSkins: (id: string, skinIds: string[]) => Promise<void>;
+  onRefreshSkinCatalog: () => Promise<void>;
   onCopyText: (label: string, value: string) => void;
+  onToast: (msg: string) => void;
 }
 
 export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   account,
   visible,
+  skinCatalog,
   nowMs,
   onClose,
   onEdit,
   onDelete,
   onToggleSold,
+  onUpdateAccountSkins,
+  onRefreshSkinCatalog,
   onCopyText,
+  onToast,
 }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [showRawSecret, setShowRawSecret] = useState(false);
+  const [skinsModalVisible, setSkinsModalVisible] = useState(false);
+  const [skinPickerVisible, setSkinPickerVisible] = useState(false);
+
+  const skinSummary = useMemo(() => {
+    if (!account || account.game !== 'lienquan') return null;
+    return summarizeAccountSkins(
+      account.ownedSkinIds,
+      skinCatalog,
+      account.reportedTotalSkins
+    );
+  }, [account, skinCatalog]);
 
   if (!account) return null;
 
@@ -283,6 +306,96 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
             />
           </View>
 
+          {/* Kho Trang Phục Liên Quân (Tổng skin game, SSS, SS, Anime VIP + ảnh + tên) */}
+          {account.game === 'lienquan' && skinSummary && (
+            <View style={styles.skinCard}>
+              <View style={styles.skinCardHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.skinCardTitle}>Kiểm tra Trang Phục (Skin)</Text>
+                  <Text style={styles.skinCardSub}>
+                    Tổng skin toàn game: {skinSummary.totalGameSkins} • Acc có:{' '}
+                    <Text style={{ color: '#38BDF8', fontWeight: '800' }}>
+                      {skinSummary.displayTotal}
+                    </Text>
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setSkinPickerVisible(true)}
+                  style={styles.skinPickSmallBtn}
+                >
+                  <Ionicons name="checkmark-done-outline" size={14} color="#34D399" />
+                  <Text style={styles.skinPickSmallText}>Chọn</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.skinTierRow}>
+                <View style={styles.skinTierMiniBox}>
+                  <Text style={[styles.skinTierCount, { color: '#38BDF8' }]}>
+                    {skinSummary.displayTotal}
+                  </Text>
+                  <Text style={styles.skinTierLabel}>Tổng có</Text>
+                </View>
+                <View style={styles.skinTierMiniBox}>
+                  <Text style={[styles.skinTierCount, { color: '#F59E0B' }]}>
+                    {skinSummary.sssCount}
+                  </Text>
+                  <Text style={styles.skinTierLabel}>SSS</Text>
+                </View>
+                <View style={styles.skinTierMiniBox}>
+                  <Text style={[styles.skinTierCount, { color: '#C084FC' }]}>
+                    {skinSummary.ssCount}
+                  </Text>
+                  <Text style={styles.skinTierLabel}>SS</Text>
+                </View>
+                <View style={styles.skinTierMiniBox}>
+                  <Text style={[styles.skinTierCount, { color: '#EC4899' }]}>
+                    {skinSummary.animeVipCount}
+                  </Text>
+                  <Text style={styles.skinTierLabel}>Anime VIP</Text>
+                </View>
+              </View>
+
+              {skinSummary.ownedSkins.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.skinThumbStrip}
+                >
+                  {skinSummary.ownedSkins.slice(0, 12).map((sk) => (
+                    <Pressable
+                      key={sk.id}
+                      onPress={() => setSkinsModalVisible(true)}
+                      style={styles.skinMiniItem}
+                    >
+                      {sk.thumb ? (
+                        <Image
+                          source={{ uri: sk.thumb }}
+                          style={styles.skinMiniImg}
+                          resizeMode="cover"
+                        />
+                      ) : null}
+                      <Text style={styles.skinMiniName} numberOfLines={1}>
+                        {sk.shortName}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              )}
+
+              <Pressable
+                onPress={() => setSkinsModalVisible(true)}
+                style={styles.viewAllSkinsBtn}
+              >
+                <Ionicons name="images-outline" size={16} color="#0B1120" />
+                <Text style={styles.viewAllSkinsText}>
+                  {skinSummary.ownedSkins.length > 0
+                    ? `Xem toàn bộ ${skinSummary.ownedSkins.length} trang phục (Ảnh + Tên)`
+                    : 'Kiểm tra & Chọn trang phục cho acc này'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
           {/* Cụm nút Copy nhanh */}
           <Text style={styles.sectionHeader}>SAO CHÉP NHANH</Text>
           <View style={styles.quickActionsGrid}>
@@ -311,6 +424,30 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
             <Text style={styles.deleteBtnText}>Xóa tài khoản STT #{account.stt}</Text>
           </Pressable>
         </ScrollView>
+
+        <AccountSkinsModal
+          visible={skinsModalVisible}
+          account={account}
+          catalog={skinCatalog}
+          onClose={() => setSkinsModalVisible(false)}
+          onEditSkins={() => {
+            setSkinsModalVisible(false);
+            setTimeout(() => setSkinPickerVisible(true), 220);
+          }}
+          onCopySkinSummary={(txt) => onCopyText('Danh sách trang phục', txt)}
+        />
+
+        <SkinPickerModal
+          visible={skinPickerVisible}
+          catalog={skinCatalog}
+          initialSelectedIds={account.ownedSkinIds || []}
+          onClose={() => setSkinPickerVisible(false)}
+          onConfirm={async (ids) => {
+            await onUpdateAccountSkins(account.id, ids);
+          }}
+          onRefreshCatalog={onRefreshSkinCatalog}
+          onToast={onToast}
+        />
       </View>
     </Modal>
   );
@@ -577,5 +714,109 @@ const styles = StyleSheet.create({
     color: '#EF4444',
     fontSize: 14,
     fontWeight: '700',
+  },
+  skinCard: {
+    backgroundColor: '#131C31',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+    padding: 14,
+    marginBottom: 20,
+  },
+  skinCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 11,
+    gap: 8,
+  },
+  skinCardTitle: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  skinCardSub: {
+    color: '#94A3B8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  skinPickSmallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  skinPickSmallText: {
+    color: '#34D399',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  skinTierRow: {
+    flexDirection: 'row',
+    gap: 7,
+    marginBottom: 12,
+  },
+  skinTierMiniBox: {
+    flex: 1,
+    backgroundColor: '#0B1120',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  skinTierCount: {
+    fontSize: 17,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  skinTierLabel: {
+    color: '#94A3B8',
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 1,
+  },
+  skinThumbStrip: {
+    gap: 8,
+    paddingBottom: 12,
+  },
+  skinMiniItem: {
+    width: 78,
+    backgroundColor: '#0B1120',
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  skinMiniImg: {
+    width: 78,
+    height: 60,
+  },
+  skinMiniName: {
+    color: '#CBD5E1',
+    fontSize: 10,
+    fontWeight: '600',
+    paddingHorizontal: 5,
+    paddingVertical: 4,
+    textAlign: 'center',
+  },
+  viewAllSkinsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#38BDF8',
+    paddingVertical: 11,
+    borderRadius: 11,
+  },
+  viewAllSkinsText: {
+    color: '#0B1120',
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

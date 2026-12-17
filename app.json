@@ -3,15 +3,15 @@
     "name": "Kho Acc Game",
     "slug": "game-account-vault",
     "scheme": "khoaccgame",
-    "version": "1.1.1",
-    "runtimeVersion": "1.1.1",
+    "version": "1.2.0",
+    "runtimeVersion": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.personal.gameaccountvault",
-      "buildNumber": "5",
+      "buildNumber": "6",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Mở khóa kho lưu trữ tài khoản game cá nhân bằng Face ID",
         "ITSAppUsesNonExemptEncryption": false

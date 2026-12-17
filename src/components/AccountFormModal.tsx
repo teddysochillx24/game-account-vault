@@ -13,7 +13,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { AccountDraft, GAME_LABELS, GameAccount, GameType } from '../types/account';
+import { summarizeAccountSkins } from '../services/skinCatalogService';
+import { AccountDraft, GAME_LABELS, GameAccount, GameSkinItem, GameType } from '../types/account';
 import {
   getPhoneChangeStatus,
   normalizeChangeDate,
@@ -21,15 +22,18 @@ import {
 } from '../utils/phoneParser';
 import { parseSmartAccountText } from '../utils/smartPaste';
 import { generateTotp } from '../utils/totp';
+import { SkinPickerModal } from './SkinPickerModal';
 
 interface AccountFormModalProps {
   visible: boolean;
   activeGame: GameType;
   existingGameAccounts: GameAccount[];
   editingAccount: GameAccount | null;
+  skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
   onSave: (draft: AccountDraft, existingId?: string) => void;
+  onRefreshSkinCatalog: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -38,9 +42,11 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   activeGame,
   existingGameAccounts,
   editingAccount,
+  skinCatalog,
   nowMs,
   onClose,
   onSave,
+  onRefreshSkinCatalog,
   onToast,
 }) => {
   const [game, setGame] = useState<GameType>(activeGame);
@@ -51,6 +57,9 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   const [phoneChangeDate, setPhoneChangeDate] = useState('');
   const [email, setEmail] = useState('');
   const [authenticatorSecret, setAuthenticatorSecret] = useState('');
+  const [ownedSkinIds, setOwnedSkinIds] = useState<string[]>([]);
+  const [reportedTotalSkinsText, setReportedTotalSkinsText] = useState('');
+  const [skinPickerVisible, setSkinPickerVisible] = useState(false);
   const [isSold, setIsSold] = useState(false);
 
   const [showPassword, setShowPassword] = useState(false);
@@ -76,6 +85,10 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setPhoneChangeDate(editingAccount.phoneChangeDate || '');
       setEmail(editingAccount.email);
       setAuthenticatorSecret(editingAccount.authenticatorSecret);
+      setOwnedSkinIds(editingAccount.ownedSkinIds || []);
+      setReportedTotalSkinsText(
+        editingAccount.reportedTotalSkins ? String(editingAccount.reportedTotalSkins) : ''
+      );
       setIsSold(editingAccount.isSold);
     } else {
       setGame(activeGame);
@@ -86,6 +99,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setPhoneChangeDate('');
       setEmail('');
       setAuthenticatorSecret('');
+      setOwnedSkinIds([]);
+      setReportedTotalSkinsText('');
       setIsSold(false);
     }
     setShowSmartBox(false);
@@ -181,6 +196,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       ? normalizeChangeDate(phoneChangeDate)
       : parsedPhone.phoneChangeDate;
 
+    const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
+
     onSave(
       {
         game,
@@ -191,12 +208,26 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
         phoneChangeDate: finalChangeDate,
         email: email.trim(),
         authenticatorSecret: authenticatorSecret.trim(),
+        ownedSkinIds: game === 'lienquan' ? ownedSkinIds : [],
+        reportedTotalSkins:
+          game === 'lienquan' && Number.isFinite(parsedReported) && parsedReported > 0
+            ? parsedReported
+            : undefined,
         isSold,
       },
       editingAccount?.id
     );
     onClose();
   };
+
+  const skinSummary = useMemo(() => {
+    const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
+    return summarizeAccountSkins(
+      ownedSkinIds,
+      skinCatalog,
+      Number.isFinite(parsedReported) ? parsedReported : undefined
+    );
+  }, [ownedSkinIds, skinCatalog, reportedTotalSkinsText]);
 
   const livePhoneSplit = parsePhoneAndChangeDate(phone);
   const effectiveChangeDate = phoneChangeDate.trim()
@@ -519,6 +550,38 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </View>
           )}
 
+          {/* Kho Trang Phục Liên Quân (Chỉ hiện khi chọn Liên Quân Mobile) */}
+          {game === 'lienquan' && (
+            <View style={styles.skinSectionCard}>
+              <View style={styles.skinSectionTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.skinSectionTitle}>Kho Trang Phục (Skin)</Text>
+                  <Text style={styles.skinSectionSub}>
+                    Tổng: {skinSummary.displayTotal}/{skinSummary.totalGameSkins} • SSS:{' '}
+                    {skinSummary.sssCount} • SS: {skinSummary.ssCount} • Anime:{' '}
+                    {skinSummary.animeVipCount}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setSkinPickerVisible(true)}
+                  style={styles.openSkinPickerBtn}
+                >
+                  <Ionicons name="shirt-outline" size={16} color="#0B1120" />
+                  <Text style={styles.openSkinPickerText}>Chọn Skin</Text>
+                </Pressable>
+              </View>
+
+              <TextInput
+                style={styles.reportedSkinInput}
+                placeholder="Tổng số skin trên hồ sơ (tùy chọn nếu chỉ tick skin VIP)"
+                placeholderTextColor="#475569"
+                keyboardType="number-pad"
+                value={reportedTotalSkinsText}
+                onChangeText={(t) => setReportedTotalSkinsText(t.replace(/[^\d]/g, ''))}
+              />
+            </View>
+          )}
+
           {/* 5. Tình trạng đã bán */}
           <View style={styles.soldToggleCard}>
             <View>
@@ -552,6 +615,16 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </Text>
           </Pressable>
         </ScrollView>
+
+        <SkinPickerModal
+          visible={skinPickerVisible}
+          catalog={skinCatalog}
+          initialSelectedIds={ownedSkinIds}
+          onClose={() => setSkinPickerVisible(false)}
+          onConfirm={(ids) => setOwnedSkinIds(ids)}
+          onRefreshCatalog={onRefreshSkinCatalog}
+          onToast={onToast}
+        />
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -881,5 +954,55 @@ const styles = StyleSheet.create({
     color: '#0B1120',
     fontSize: 16,
     fontWeight: '800',
+  },
+  skinSectionCard: {
+    backgroundColor: '#131C31',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+    padding: 13,
+    marginBottom: 14,
+    gap: 10,
+  },
+  skinSectionTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  skinSectionTitle: {
+    color: '#F8FAFC',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  skinSectionSub: {
+    color: '#38BDF8',
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  openSkinPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#38BDF8',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  openSkinPickerText: {
+    color: '#0B1120',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  reportedSkinInput: {
+    backgroundColor: '#0B1120',
+    color: '#F8FAFC',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 13,
   },
 });
