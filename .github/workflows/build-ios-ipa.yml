@@ -13,14 +13,14 @@ permissions:
 jobs:
   build-unsigned-ipa:
     name: Build Unsigned .ipa on macOS Xcode
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
       - name: Checkout mã nguồn
         uses: actions/checkout@v4
 
-      - name: Chọn phiên bản Xcode ổn định mới nhất trên macOS 26
+      - name: Chọn phiên bản Xcode ổn định mới nhất trên macOS
         run: |
           LATEST_XCODE=$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1 || true)
           if [ -n "$LATEST_XCODE" ]; then
@@ -37,6 +37,23 @@ jobs:
 
       - name: Cài đặt thư viện npm
         run: npm ci
+
+      - name: Vá tương thích Swift 6.2 cho ExpoModulesJSI trên Xcode 26.3
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI/Runtime/Values/JavaScriptObject.swift")
+          if p.exists():
+              txt = p.read_text()
+              old_decl = "    nonisolated(unsafe) let slot = buffer.baseAddress!"
+              new_decl = "    let slot = buffer.baseAddress!\n    let sendableSlot = UncheckedSendable(slot)"
+              old_call = "        try encode(JavaScriptValue.Slot(slot), runtime)"
+              new_call = "        try encode(JavaScriptValue.Slot(sendableSlot.value), runtime)"
+              if old_decl in txt and old_call in txt:
+                  txt = txt.replace(old_decl, new_decl, 1).replace(old_call, new_call, 1)
+                  p.write_text(txt)
+                  print("Patched JavaScriptObject.swift for Swift 6.2")
+          PY
 
       - name: Sinh dự án Xcode gốc (Expo Prebuild iOS)
         env:
