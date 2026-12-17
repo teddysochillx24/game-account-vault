@@ -1,0 +1,108 @@
+name: Build Unsigned iOS IPA (ESign / Feather / GBox)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned .ipa on macOS Xcode
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Chọn phiên bản Xcode ổn định mới nhất trên macOS 26
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting Xcode: $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE"
+          fi
+          xcodebuild -version
+
+      - name: Cài đặt Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Cài đặt thư viện npm
+        run: npm ci
+
+      - name: Sinh dự án Xcode gốc (Expo Prebuild iOS)
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Cài đặt CocoaPods
+        run: |
+          cd ios
+          pod install
+
+      - name: Biên dịch bản Release iOS (Không ký chứng chỉ - Unsigned)
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
+        run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building Workspace=$WORKSPACE | Scheme=$SCHEME"
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+      - name: Đóng gói thành tệp KhoAccGame-unsigned.ipa
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Không tìm thấy tệp .app sau khi build!"
+            exit 1
+          fi
+          echo "Packaging $APP_PATH into Payload..."
+          rm -rf Payload KhoAccGame-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry KhoAccGame-unsigned.ipa Payload
+          ls -lh KhoAccGame-unsigned.ipa
+
+      - name: Tải lên Artifact (.ipa)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KhoAccGame-unsigned-ipa
+          path: KhoAccGame-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Tạo bản phát hành (Release) tải trực tiếp trên iPhone
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.${{ github.run_number }}
+          name: "Kho Acc Game iOS v1.1 - Bản #${{ github.run_number }}"
+          body: |
+            ### File `.ipa` dành cho ESign / Feather / GBox
+            1. Mở trang này bằng Safari trên iPhone và tải tệp **`KhoAccGame-unsigned.ipa`** bên dưới.
+            2. Mở **ESign / Feather / GBox**, nhập tệp `KhoAccGame-unsigned.ipa`.
+            3. Chọn chứng chỉ (`.p12` + `.mobileprovision`) của bạn -> Bấm **Ký (Sign) & Cài đặt (Install)**.
+          files: KhoAccGame-unsigned.ipa

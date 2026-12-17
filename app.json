@@ -1,0 +1,90 @@
+{
+  "expo": {
+    "name": "Kho Acc Game",
+    "slug": "game-account-vault",
+    "scheme": "khoaccgame",
+    "version": "1.1.0",
+    "runtimeVersion": "1.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.personal.gameaccountvault",
+      "buildNumber": "4",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Mở khóa kho lưu trữ tài khoản game cá nhân bằng Face ID",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.personal.gameaccountvault",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B1120",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sharing",
+      "expo-web-browser",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Mở khóa kho lưu trữ tài khoản game cá nhân bằng Face ID"
+        }
+      ],
+      [
+        "expo-alternate-app-icons",
+        [
+          {
+            "name": "LienQuan",
+            "ios": "./assets/icons/icon-lienquan.png",
+            "android": {
+              "foregroundImage": "./assets/icons/icon-lienquan.png",
+              "backgroundColor": "#0F172A"
+            }
+          },
+          {
+            "name": "FreeFire",
+            "ios": "./assets/icons/icon-freefire.png",
+            "android": {
+              "foregroundImage": "./assets/icons/icon-freefire.png",
+              "backgroundColor": "#18181B"
+            }
+          },
+          {
+            "name": "GoldVip",
+            "ios": "./assets/icons/icon-goldvip.png",
+            "android": {
+              "foregroundImage": "./assets/icons/icon-goldvip.png",
+              "backgroundColor": "#09090B"
+            }
+          },
+          {
+            "name": "Minimal",
+            "ios": "./assets/icons/icon-minimal.png",
+            "android": {
+              "foregroundImage": "./assets/icons/icon-minimal.png",
+              "backgroundColor": "#111827"
+            }
+          },
+          {
+            "name": "Stealth",
+            "ios": "./assets/icons/icon-stealth.png",
+            "android": {
+              "foregroundImage": "./assets/icons/icon-stealth.png",
+              "backgroundColor": "#1C1C1E"
+            }
+          }
+        ]
+      ]
+    ]
+  }
+}

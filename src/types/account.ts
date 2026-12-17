@@ -1,0 +1,101 @@
+export type GameType = 'lienquan' | 'freefire';
+
+export const GAME_LABELS: Record<GameType, { name: string; short: string; accent: string; bgTint: string }> = {
+  lienquan: {
+    name: 'Liên Quân Mobile',
+    short: 'Liên Quân',
+    accent: '#F59E0B',
+    bgTint: 'rgba(245, 158, 11, 0.14)',
+  },
+  freefire: {
+    name: 'Free Fire',
+    short: 'Free Fire',
+    accent: '#F97316',
+    bgTint: 'rgba(249, 115, 22, 0.14)',
+  },
+};
+
+export type SortOrder = 'stt_asc' | 'stt_desc' | 'newest';
+
+export type AppIconKey = 'Default' | 'LienQuan' | 'FreeFire' | 'GoldVip' | 'Minimal' | 'Stealth';
+
+export interface GameAccount {
+  id: string;
+  /** Phân luồng cố định 2 tựa game: Liên Quân Mobile hoặc Free Fire */
+  game: GameType;
+  /** Số thứ tự do người dùng nhập để định danh chính xác, không tìm nhầm */
+  stt: number;
+  /** Tài khoản đăng nhập */
+  username: string;
+  /** Mật khẩu đăng nhập */
+  password: string;
+  /** Số điện thoại đăng ký / liên kết */
+  phone: string;
+  /** Email đăng ký / liên kết */
+  email: string;
+  /** Secret Key 2FA (Base32 hoặc link otpauth://) */
+  authenticatorSecret: string;
+  /** Tình trạng đã bán: true = Đã bán, false = Chưa bán */
+  isSold: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type AccountDraft = Omit<GameAccount, 'id' | 'createdAt' | 'updatedAt'>;
+
+export type FilterStatus = 'all' | 'available' | 'sold';
+
+export interface VaultSettings {
+  biometricEnabled: boolean;
+  pinEnabled: boolean;
+  pinHash?: string;
+  pinSalt?: string;
+  autoLockOnBackground: boolean;
+  /** Cho phép người dùng bỏ qua màn hình đăng nhập Google lần đầu để vào thẳng Offline */
+  hasSeenAuthOnboarding: boolean;
+  preferredIcon: AppIconKey;
+  lastAutoBackupAt?: number;
+  lastCloudSyncAt?: number;
+}
+
+export interface AutoSnapshotMeta {
+  id: string;
+  fileName: string;
+  createdAt: number;
+  accountCount: number;
+  reason: 'auto_change' | 'pre_update' | 'background';
+}
+
+export interface VaultPayload {
+  version: 2;
+  accounts: GameAccount[];
+  updatedAt: number;
+}
+
+export interface EncryptedEnvelope {
+  v: 1;
+  alg: 'AES-256-GCM';
+  kdf?: 'PBKDF2-SHA256';
+  iterations?: number;
+  salt?: string;
+  nonce: string;
+  ct: string;
+  exportedAt?: string;
+}
+
+export interface GoogleUserProfile {
+  id: string;
+  email: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
+export interface AppVersionManifest {
+  latestVersion: string;
+  buildNumber: number;
+  releaseDate: string;
+  title: string;
+  changelog: string;
+  otaSupported: boolean;
+  downloadUrl: string;
+}

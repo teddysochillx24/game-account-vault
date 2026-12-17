@@ -1,0 +1,799 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { AccountDraft, GAME_LABELS, GameAccount, GameType } from '../types/account';
+import { parseSmartAccountText } from '../utils/smartPaste';
+import { generateTotp } from '../utils/totp';
+
+interface AccountFormModalProps {
+  visible: boolean;
+  activeGame: GameType;
+  existingGameAccounts: GameAccount[];
+  editingAccount: GameAccount | null;
+  nowMs: number;
+  onClose: () => void;
+  onSave: (draft: AccountDraft, existingId?: string) => void;
+  onToast: (msg: string) => void;
+}
+
+export const AccountFormModal: React.FC<AccountFormModalProps> = ({
+  visible,
+  activeGame,
+  existingGameAccounts,
+  editingAccount,
+  nowMs,
+  onClose,
+  onSave,
+  onToast,
+}) => {
+  const [game, setGame] = useState<GameType>(activeGame);
+  const [sttText, setSttText] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [authenticatorSecret, setAuthenticatorSecret] = useState('');
+  const [isSold, setIsSold] = useState(false);
+
+  const [showPassword, setShowPassword] = useState(false);
+  const [showSmartBox, setShowSmartBox] = useState(false);
+  const [smartRawText, setSmartRawText] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Tính STT gợi ý tiếp theo cho game đang chọn
+  const suggestedNextStt = useMemo(() => {
+    const sameGame = existingGameAccounts.filter((a) => a.game === game);
+    if (sameGame.length === 0) return 1;
+    const maxStt = sameGame.reduce((max, item) => (item.stt > max ? item.stt : max), 0);
+    return maxStt + 1;
+  }, [existingGameAccounts, game]);
+
+  useEffect(() => {
+    if (editingAccount) {
+      setGame(editingAccount.game);
+      setSttText(String(editingAccount.stt));
+      setUsername(editingAccount.username);
+      setPassword(editingAccount.password);
+      setPhone(editingAccount.phone);
+      setEmail(editingAccount.email);
+      setAuthenticatorSecret(editingAccount.authenticatorSecret);
+      setIsSold(editingAccount.isSold);
+    } else {
+      setGame(activeGame);
+      setSttText('');
+      setUsername('');
+      setPassword('');
+      setPhone('');
+      setEmail('');
+      setAuthenticatorSecret('');
+      setIsSold(false);
+    }
+    setShowSmartBox(false);
+    setSmartRawText('');
+    setErrorMsg('');
+  }, [editingAccount, activeGame, visible]);
+
+  // Kiểm tra trùng STT trong cùng 1 game để cảnh báo sớm tránh tìm nhầm
+  const parsedSttNum = parseInt(sttText.trim(), 10);
+  const duplicateSttAccount = useMemo(() => {
+    if (!Number.isFinite(parsedSttNum)) return null;
+    return (
+      existingGameAccounts.find(
+        (a) =>
+          a.game === game &&
+          a.stt === parsedSttNum &&
+          a.id !== editingAccount?.id
+      ) || null
+    );
+  }, [existingGameAccounts, game, parsedSttNum, editingAccount]);
+
+  const applyParsedFields = (raw: string) => {
+    const parsed = parseSmartAccountText(raw);
+    let count = 0;
+    if (parsed.stt !== undefined) {
+      setSttText(String(parsed.stt));
+      count++;
+    }
+    if (parsed.username) {
+      setUsername(parsed.username);
+      count++;
+    }
+    if (parsed.password) {
+      setPassword(parsed.password);
+      count++;
+    }
+    if (parsed.phone) {
+      setPhone(parsed.phone);
+      count++;
+    }
+    if (parsed.email) {
+      setEmail(parsed.email);
+      count++;
+    }
+    if (parsed.authenticatorSecret) {
+      setAuthenticatorSecret(parsed.authenticatorSecret);
+      count++;
+    }
+    return count;
+  };
+
+  const handlePasteFromClipboard = async () => {
+    try {
+      const clip = await Clipboard.getStringAsync();
+      if (!clip.trim()) {
+        onToast('Bộ nhớ tạm (Clipboard) đang trống');
+        return;
+      }
+      const filled = applyParsedFields(clip);
+      if (filled > 0) {
+        onToast(`Đã tự động điền ${filled} trường từ Clipboard`);
+        setShowSmartBox(false);
+      } else {
+        onToast('Không nhận diện được định dạng trong Clipboard');
+      }
+    } catch {
+      setShowSmartBox(true);
+    }
+  };
+
+  const handleSubmit = () => {
+    const cleanStt = sttText.trim().replace(/[^\d]/g, '');
+    const sttNumber = parseInt(cleanStt, 10);
+    if (!cleanStt || !Number.isFinite(sttNumber) || sttNumber < 0) {
+      setErrorMsg('Vui lòng nhập Số thứ tự (STT) hợp lệ (ví dụ: 1, 2, 15...)');
+      return;
+    }
+    if (!username.trim()) {
+      setErrorMsg('Vui lòng nhập Tài khoản');
+      return;
+    }
+    if (!password.trim()) {
+      setErrorMsg('Vui lòng nhập Mật khẩu');
+      return;
+    }
+
+    onSave(
+      {
+        game,
+        stt: sttNumber,
+        username: username.trim(),
+        password: password.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        authenticatorSecret: authenticatorSecret.trim(),
+        isSold,
+      },
+      editingAccount?.id
+    );
+    onClose();
+  };
+
+  const previewTotp = authenticatorSecret.trim()
+    ? generateTotp(authenticatorSecret, nowMs)
+    : null;
+  const gameTheme = GAME_LABELS[game];
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={onClose}
+    >
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.header}>
+          <Pressable onPress={onClose} style={styles.headerSide}>
+            <Text style={styles.cancelText}>Hủy</Text>
+          </Pressable>
+          <Text style={styles.headerTitle}>
+            {editingAccount ? `Sửa Acc #${editingAccount.stt}` : `Nhập Acc ${gameTheme.short}`}
+          </Text>
+          <Pressable onPress={handleSubmit} style={styles.headerSide}>
+            <Text style={styles.saveText}>Lưu</Text>
+          </Pressable>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Nhãn Kho Game đang nhập (hoặc cho phép chuyển nhanh nếu bấm nhầm kho) */}
+          <View style={styles.gameSwitchBar}>
+            {(['lienquan', 'freefire'] as GameType[]).map((g) => {
+              const info = GAME_LABELS[g];
+              const selected = game === g;
+              return (
+                <Pressable
+                  key={g}
+                  onPress={() => setGame(g)}
+                  style={[
+                    styles.gameOptionBtn,
+                    selected && {
+                      backgroundColor: info.bgTint,
+                      borderColor: info.accent,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={g === 'lienquan' ? 'shield-half-outline' : 'flame-outline'}
+                    size={16}
+                    color={selected ? info.accent : '#64748B'}
+                  />
+                  <Text
+                    style={[
+                      styles.gameOptionText,
+                      selected && { color: '#F8FAFC', fontWeight: '800' },
+                    ]}
+                  >
+                    {info.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* Thanh Dán thông minh (Smart Paste) */}
+          {!editingAccount && (
+            <View style={styles.smartPasteCard}>
+              <View style={styles.smartPasteRow}>
+                <Pressable
+                  onPress={handlePasteFromClipboard}
+                  style={({ pressed }) => [
+                    styles.smartPasteBtn,
+                    pressed && { opacity: 0.8 },
+                  ]}
+                >
+                  <Ionicons name="sparkles" size={16} color="#0B1120" />
+                  <Text style={styles.smartPasteBtnText}>
+                    Dán nhanh từ Clipboard
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setShowSmartBox((v) => !v)}
+                  style={styles.smartManualToggle}
+                >
+                  <Text style={styles.smartManualText}>
+                    {showSmartBox ? 'Ẩn ô dán' : 'Nhập đoạn mẫu'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {showSmartBox && (
+                <View style={styles.smartBoxWrap}>
+                  <TextInput
+                    style={styles.smartTextarea}
+                    multiline
+                    placeholder={
+                      'Dán nguyên đoạn khách gửi vào đây:\ntaikhoan - matkhau\n0912345678\nemail@gmail.com\nJBSWY3DPEHPK3PXP'
+                    }
+                    placeholderTextColor="#475569"
+                    value={smartRawText}
+                    onChangeText={setSmartRawText}
+                  />
+                  <Pressable
+                    onPress={() => {
+                      const count = applyParsedFields(smartRawText);
+                      if (count > 0) {
+                        onToast(`Đã tách thành công ${count} mục`);
+                        setShowSmartBox(false);
+                        setSmartRawText('');
+                      }
+                    }}
+                    style={styles.parseApplyBtn}
+                  >
+                    <Text style={styles.parseApplyText}>Tự động tách vào các ô</Text>
+                  </Pressable>
+                </View>
+              )}
+            </View>
+          )}
+
+          {errorMsg !== '' && (
+            <View style={styles.errorBanner}>
+              <Ionicons name="alert-circle" size={17} color="#EF4444" />
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          )}
+
+          {/* SỐ THỨ TỰ (STT) DO NGƯỜI DÙNG NHẬP */}
+          <View style={styles.labelRow}>
+            <Text style={styles.inputLabel}>Số thứ tự (STT) *</Text>
+            <Pressable
+              onPress={() => {
+                setSttText(String(suggestedNextStt));
+                if (errorMsg) setErrorMsg('');
+              }}
+              style={styles.suggestSttChip}
+            >
+              <Text style={styles.suggestSttText}>
+                Điền nhanh STT tiếp: #{suggestedNextStt}
+              </Text>
+            </Pressable>
+          </View>
+
+          <TextInput
+            style={styles.sttInput}
+            placeholder={`Nhập số thứ tự (Gợi ý: ${suggestedNextStt})`}
+            placeholderTextColor="#475569"
+            keyboardType="number-pad"
+            value={sttText}
+            onChangeText={(t) => {
+              setSttText(t.replace(/[^\d]/g, ''));
+              if (errorMsg) setErrorMsg('');
+            }}
+          />
+
+          {duplicateSttAccount && (
+            <View style={styles.warnBanner}>
+              <Ionicons name="warning-outline" size={16} color="#F59E0B" />
+              <Text style={styles.warnText}>
+                STT #{parsedSttNum} đã dùng cho tài khoản "{duplicateSttAccount.username}" trong{' '}
+                {gameTheme.short}. Bạn nên nhập số khác để tránh nhầm!
+              </Text>
+            </View>
+          )}
+
+          {/* 1. Tài khoản - Mật khẩu */}
+          <Text style={styles.inputLabel}>Tài khoản *</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Nhập tên tài khoản / ID đăng nhập"
+            placeholderTextColor="#475569"
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={username}
+            onChangeText={(t) => {
+              setUsername(t);
+              if (errorMsg) setErrorMsg('');
+            }}
+          />
+
+          <Text style={styles.inputLabel}>Mật khẩu *</Text>
+          <View style={styles.passwordInputWrap}>
+            <TextInput
+              style={styles.passwordInput}
+              placeholder="Nhập mật khẩu"
+              placeholderTextColor="#475569"
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry={!showPassword}
+              value={password}
+              onChangeText={(t) => {
+                setPassword(t);
+                if (errorMsg) setErrorMsg('');
+              }}
+            />
+            <Pressable
+              onPress={() => setShowPassword((prev) => !prev)}
+              style={styles.eyeBtn}
+            >
+              <Ionicons
+                name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color="#94A3B8"
+              />
+            </Pressable>
+          </View>
+
+          {/* 2. Số điện thoại */}
+          <Text style={styles.inputLabel}>Số điện thoại</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="VD: 0912345678 hoặc Trắng thông tin"
+            placeholderTextColor="#475569"
+            keyboardType="default"
+            value={phone}
+            onChangeText={setPhone}
+          />
+
+          {/* 3. Email */}
+          <Text style={styles.inputLabel}>Email</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="VD: example@gmail.com"
+            placeholderTextColor="#475569"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={email}
+            onChangeText={setEmail}
+          />
+
+          {/* 4. Authenticator */}
+          <Text style={styles.inputLabel}>Authenticator (Mã Secret Key 2FA)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Nhập Secret Key (VD: JBSWY3DPEHPK3PXP) hoặc link otpauth://"
+            placeholderTextColor="#475569"
+            autoCapitalize="characters"
+            autoCorrect={false}
+            value={authenticatorSecret}
+            onChangeText={setAuthenticatorSecret}
+          />
+
+          {previewTotp && (
+            <View
+              style={[
+                styles.totpPreviewBox,
+                !previewTotp.isValid && styles.totpPreviewError,
+              ]}
+            >
+              {previewTotp.isValid ? (
+                <>
+                  <Ionicons name="checkmark-circle" size={18} color="#10B981" />
+                  <Text style={styles.totpPreviewLabel}>Mã 6 số hiện tại:</Text>
+                  <Text style={styles.totpPreviewCode}>
+                    {previewTotp.formattedCode}
+                  </Text>
+                  <Text style={styles.totpPreviewTimer}>
+                    ({previewTotp.remainingSeconds}s)
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Ionicons name="warning-outline" size={18} color="#EF4444" />
+                  <Text style={styles.totpPreviewErrorText}>
+                    {previewTotp.error || 'Secret Key không đúng chuẩn Base32'}
+                  </Text>
+                </>
+              )}
+            </View>
+          )}
+
+          {/* 5. Tình trạng đã bán */}
+          <View style={styles.soldToggleCard}>
+            <View>
+              <Text style={styles.soldTitle}>Tình trạng đã bán</Text>
+              <Text style={styles.soldSub}>
+                {isSold
+                  ? 'Đánh dấu tài khoản này ĐÃ BÁN'
+                  : 'Tài khoản đang SẴN KHO (Chưa bán)'}
+              </Text>
+            </View>
+            <Switch
+              value={isSold}
+              onValueChange={setIsSold}
+              trackColor={{ false: '#1E293B', true: '#F59E0B' }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <Pressable
+            onPress={handleSubmit}
+            style={({ pressed }) => [
+              styles.bottomSaveBtn,
+              pressed && { opacity: 0.85 },
+            ]}
+          >
+            <Ionicons name="checkmark-circle-outline" size={20} color="#0B1120" />
+            <Text style={styles.bottomSaveText}>
+              {editingAccount
+                ? 'Cập nhật thay đổi'
+                : `Lưu vào kho ${gameTheme.name}`}
+            </Text>
+          </Pressable>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#0B1120',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+    backgroundColor: '#0F172A',
+  },
+  headerSide: {
+    minWidth: 54,
+  },
+  cancelText: {
+    color: '#94A3B8',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  saveText: {
+    color: '#38BDF8',
+    fontSize: 16,
+    fontWeight: '800',
+    textAlign: 'right',
+  },
+  headerTitle: {
+    color: '#F8FAFC',
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 48,
+  },
+  gameSwitchBar: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14,
+  },
+  gameOptionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: '#131C31',
+    borderWidth: 1.5,
+    borderColor: '#1E293B',
+  },
+  gameOptionText: {
+    color: '#94A3B8',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  smartPasteCard: {
+    backgroundColor: '#131C31',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+  },
+  smartPasteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  smartPasteBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#38BDF8',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
+  smartPasteBtnText: {
+    color: '#0B1120',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  smartManualToggle: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  smartManualText: {
+    color: '#38BDF8',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  smartBoxWrap: {
+    marginTop: 12,
+    gap: 10,
+  },
+  smartTextarea: {
+    backgroundColor: '#0B1120',
+    color: '#F8FAFC',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 12,
+    minHeight: 105,
+    textAlignVertical: 'top',
+    fontSize: 13,
+  },
+  parseApplyBtn: {
+    backgroundColor: '#1E293B',
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  parseApplyText: {
+    color: '#38BDF8',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    borderWidth: 1,
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 14,
+  },
+  errorText: {
+    color: '#F87171',
+    fontSize: 13,
+    fontWeight: '600',
+    flex: 1,
+  },
+  warnBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    borderWidth: 1,
+    padding: 10,
+    borderRadius: 11,
+    marginTop: -6,
+    marginBottom: 14,
+  },
+  warnText: {
+    color: '#FBBF24',
+    fontSize: 12,
+    flex: 1,
+    lineHeight: 17,
+  },
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 7,
+  },
+  inputLabel: {
+    color: '#CBD5E1',
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 7,
+    marginLeft: 2,
+  },
+  suggestSttChip: {
+    backgroundColor: 'rgba(56, 189, 248, 0.14)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginBottom: 4,
+  },
+  suggestSttText: {
+    color: '#38BDF8',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  sttInput: {
+    backgroundColor: '#131C31',
+    color: '#38BDF8',
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#1E3A5F',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    fontSize: 18,
+    fontWeight: '800',
+    marginBottom: 14,
+  },
+  input: {
+    backgroundColor: '#131C31',
+    color: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    fontSize: 15,
+    marginBottom: 14,
+  },
+  passwordInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#131C31',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    marginBottom: 14,
+  },
+  passwordInput: {
+    flex: 1,
+    color: '#F8FAFC',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    fontSize: 15,
+  },
+  eyeBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  totpPreviewBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.3)',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: -6,
+    marginBottom: 16,
+  },
+  totpPreviewError: {
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+    borderColor: 'rgba(239, 68, 68, 0.3)',
+  },
+  totpPreviewLabel: {
+    color: '#94A3B8',
+    fontSize: 13,
+  },
+  totpPreviewCode: {
+    color: '#34D399',
+    fontSize: 17,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+    fontVariant: ['tabular-nums'],
+  },
+  totpPreviewTimer: {
+    color: '#6EE7B7',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  totpPreviewErrorText: {
+    color: '#F87171',
+    fontSize: 12,
+    flex: 1,
+  },
+  soldToggleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#131C31',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 15,
+    marginTop: 4,
+    marginBottom: 22,
+  },
+  soldTitle: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 3,
+  },
+  soldSub: {
+    color: '#94A3B8',
+    fontSize: 12,
+  },
+  bottomSaveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#38BDF8',
+    paddingVertical: 15,
+    borderRadius: 14,
+  },
+  bottomSaveText: {
+    color: '#0B1120',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+});
