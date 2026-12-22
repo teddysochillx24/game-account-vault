@@ -31,6 +31,7 @@ import {
   getSimExpiryStatus,
   normalizePhoneDigits,
 } from '../utils/phoneParser';
+import { GarenaRecoveryModal } from './GarenaRecoveryModal';
 
 type PhoneFilter = 'all' | 'under3' | 'full3' | 'expiring';
 
@@ -117,9 +118,10 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   const [googleModalVisible, setGoogleModalVisible] = useState(false);
   const [googleUrl, setGoogleUrl] = useState(defaultSheetUrl);
   const [busy, setBusy] = useState(false);
+  const [garenaTarget, setGarenaTarget] = useState<ComputedPhoneStatus | null>(null);
 
-  const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
-    const nextCount = Math.max(0, Math.min(3, item.accCount + delta));
+  const handleSetCountExact = async (item: ComputedPhoneStatus, exactCount: number) => {
+    const nextCount = Math.max(0, Math.min(3, exactCount));
     const updatedDraft: PhoneNumberDraft = {
       phone: item.record.phone,
       importedAccCount: nextCount,
@@ -128,12 +130,18 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
       note: item.record.note,
     };
     await onSavePhone(updatedDraft, item.record.id);
+    const effective = Math.max(item.linkedAccounts.length, nextCount);
     setCheckedStatus({
       ...item,
       record: { ...item.record, importedAccCount: nextCount },
-      accCount: Math.max(item.linkedAccounts.length, nextCount),
-      isFull: Math.max(item.linkedAccounts.length, nextCount) >= MAX_ACC_PER_PHONE,
+      accCount: effective,
+      isFull: effective >= MAX_ACC_PER_PHONE,
     });
+    onToast(`Đã cập nhật ${item.record.phone}: ${effective}/3 acc`);
+  };
+
+  const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
+    await handleSetCountExact(item, item.accCount + delta);
   };
 
   const computedList = useMemo(
@@ -516,6 +524,16 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                     hitSlop={8}
                     onPress={(e) => {
                       e.stopPropagation();
+                      setGarenaTarget(item);
+                    }}
+                    style={[styles.smallIconBtn, { marginRight: 6 }]}
+                  >
+                    <Ionicons name="shield-checkmark-outline" size={16} color="#38BDF8" />
+                  </Pressable>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={(e) => {
+                      e.stopPropagation();
                       openEditModal(record);
                     }}
                     style={styles.smallIconBtn}
@@ -640,6 +658,20 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                   ))}
                 </View>
               )}
+
+              <Pressable
+                onPress={() => {
+                  const target = checkedStatus;
+                  setCheckedStatus(null);
+                  setGarenaTarget(target);
+                }}
+                style={styles.garenaCheckWideBtn}
+              >
+                <Ionicons name="globe-outline" size={16} color="#0B1120" />
+                <Text style={styles.garenaCheckWideText}>
+                  Check trên Garena Recovery
+                </Text>
+              </Pressable>
 
               <View style={styles.checkModalBtns}>
                 <Pressable
@@ -817,6 +849,19 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
           </View>
         </View>
       </Modal>
+      {/* TRÌNH WEBVIEW MỞ GARENA RECOVERY ĐỂ NGƯỜI DÙNG TỰ XÁC MINH & NHẬP NGƯỢC */}
+      <GarenaRecoveryModal
+        visible={garenaTarget !== null}
+        phone={garenaTarget?.record.phone || ''}
+        currentCount={garenaTarget?.accCount ?? 0}
+        onSelectCount={async (cnt) => {
+          if (garenaTarget) {
+            await handleSetCountExact(garenaTarget, cnt);
+          }
+        }}
+        onClose={() => setGarenaTarget(null)}
+        onToast={onToast}
+      />
     </View>
   );
 };
@@ -1032,6 +1077,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   rowActions: {
+    flexDirection: 'row',
     alignItems: 'center',
   },
   smallIconBtn: {
@@ -1195,6 +1241,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     width: '100%',
     gap: 10,
+  },
+  garenaCheckWideBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    width: '100%',
+    backgroundColor: '#38BDF8',
+    paddingVertical: 11,
+    borderRadius: 11,
+    marginBottom: 10,
+  },
+  garenaCheckWideText: {
+    color: '#0B1120',
+    fontSize: 13,
+    fontWeight: '800',
   },
   checkEditBtn: {
     flex: 1,

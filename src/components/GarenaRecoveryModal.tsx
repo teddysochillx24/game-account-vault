@@ -1,0 +1,488 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { WebView } from 'react-native-webview';
+import type { IOSWebViewProps, WebViewMessageEvent } from 'react-native-webview/lib/WebViewTypes';
+import { normalizePhoneDigits } from '../utils/phoneParser';
+
+type WebViewHandle = {
+  reload: () => void;
+  injectJavaScript: (script: string) => void;
+};
+
+const NativeWebView = WebView as unknown as React.ForwardRefExoticComponent<
+  IOSWebViewProps & React.RefAttributes<WebViewHandle>
+>;
+
+const MOBILE_SAFARI_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
+interface GarenaRecoveryModalProps {
+  visible: boolean;
+  phone: string;
+  currentCount: number;
+  onSelectCount: (count: number) => Promise<void> | void;
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}
+
+/**
+ * Sinh đoạn JS CHỈ chọn tab Số điện thoại (+84) và điền sẵn số vào ô #account_mobile
+ * để người dùng đỡ gõ tay (tuyệt đối không tự bấm NEXT hay can thiệp CAPTCHA).
+ */
+function buildAutofillPhoneJs(localDigits: string): string {
+  const safeDigits = JSON.stringify(localDigits);
+  return `
+(function() {
+  try {
+    var radios = document.querySelectorAll('input[type="radio"][name="login-type"]');
+    if (radios && radios.length >= 2 && !radios[1].checked) {
+      radios[1].click();
+    }
+    setTimeout(function() {
+      var input = document.getElementById('account_mobile');
+      if (!input) return;
+      var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      if (setter) {
+        setter.call(input, ${safeDigits});
+      } else {
+        input.value = ${safeDigits};
+      }
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, 260);
+  } catch (e) {}
+})();
+true;
+`;
+}
+
+/**
+ * Đọc thụ động nội dung hiển thị sau khi người dùng đã tự giải xong xác minh Garena
+ * để đếm số lượng tài khoản liên kết với SĐT (tối đa 3).
+ */
+const SCAN_RECOVERY_ACCOUNTS_JS = `
+(function() {
+  try {
+    var text = (document.body && document.body.innerText) ? document.body.innerText : '';
+    var low = text.toLowerCase();
+
+    // Trường hợp Garena báo SĐT chưa liên kết tài khoản nào
+    var noAccount =
+      low.indexOf('không tìm thấy') !== -1 ||
+      low.indexOf('không tồn tại') !== -1 ||
+      low.indexOf('chưa liên kết') !== -1 ||
+      low.indexOf('no account') !== -1 ||
+      low.indexOf('not linked') !== -1;
+
+    if (noAccount) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'GARENA_COUNT_SCAN',
+        count: 0,
+        note: 'Không có tài khoản liên kết'
+      }));
+      return;
+    }
+
+    // Kiểm tra bước chọn tài khoản nếu 1 SĐT gắn nhiều acc (radio hoặc danh sách tên acc ẩn sao ****)
+    var radios = Array.prototype.slice.call(
+      document.querySelectorAll('input[type="radio"]:not([name="login-type"])')
+    );
+    if (radios.length > 0 && radios.length <= 5) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'GARENA_COUNT_SCAN',
+        count: Math.min(3, radios.length),
+        note: 'Phát hiện ' + radios.length + ' lựa chọn tài khoản trên trang'
+      }));
+      return;
+    }
+
+    // Đếm dòng dạng tên tài khoản bị che sao (VD: ab***12) trên trang xác minh
+    var lines = text.split(/\\r?\\n/).map(function(s) { return s.trim(); }).filter(Boolean);
+    var maskedMatches = lines.filter(function(l) {
+      return /[a-z0-9_.*]{2,}\\*{2,}[a-z0-9_.]*/i.test(l) && l.length <= 40;
+    });
+
+    if (maskedMatches.length > 0) {
+      var cnt = Math.min(3, maskedMatches.length);
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'GARENA_COUNT_SCAN',
+        count: cnt,
+        note: 'Nhận diện ' + maskedMatches.length + ' tài khoản hiển thị'
+      }));
+      return;
+    }
+
+    // Nếu đã vào bước chọn phương thức đặt lại mật khẩu (OTP/Email/Auth) của 1 tài khoản duy nhất
+    var isResetMethodStep =
+      low.indexOf('xác nhận mã') !== -1 ||
+      low.indexOf('gửi mã') !== -1 ||
+      low.indexOf('authenticator') !== -1 ||
+      low.indexOf('verification code') !== -1 ||
+      low.indexOf('send code') !== -1;
+
+    if (isResetMethodStep) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'GARENA_COUNT_SCAN',
+        count: 1,
+        note: 'Đang ở bước xác minh 1 tài khoản'
+      }));
+      return;
+    }
+
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      type: 'GARENA_SCAN_UNCLEAR'
+    }));
+  } catch (e) {
+    window.ReactNativeWebView.postMessage(JSON.stringify({
+      type: 'GARENA_SCAN_UNCLEAR'
+    }));
+  }
+})();
+true;
+`;
+
+export const GarenaRecoveryModal: React.FC<GarenaRecoveryModalProps> = ({
+  visible,
+  phone,
+  currentCount,
+  onSelectCount,
+  onClose,
+  onToast,
+}) => {
+  const webViewRef = useRef<WebViewHandle | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [savingCount, setSavingCount] = useState(false);
+
+  const normalizedPhone = normalizePhoneDigits(phone);
+  // Garena chọn sẵn mã vùng +84 nên dùng 9 số sau số 0 đầu
+  const digitsForGarena = useMemo(
+    () => normalizedPhone.replace(/^0/, ''),
+    [normalizedPhone]
+  );
+
+  const handleApplyCount = async (count: number) => {
+    try {
+      setSavingCount(true);
+      await onSelectCount(Math.max(0, Math.min(3, count)));
+      onClose();
+    } finally {
+      setSavingCount(false);
+    }
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="fullScreen"
+      onRequestClose={onClose}
+    >
+      <View style={styles.container}>
+        {/* Thanh đầu */}
+        <View style={styles.header}>
+          <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Ionicons name="chevron-back" size={20} color="#38BDF8" />
+            <Text style={styles.closeText}>Đóng</Text>
+          </Pressable>
+
+          <View style={{ flex: 1, alignItems: 'center' }}>
+            <Text style={styles.title} numberOfLines={1}>
+              Garena Recovery • {normalizedPhone}
+            </Text>
+            <Text style={styles.subTitle}>
+              Tự bấm TIẾP THEO & xác minh, rồi chọn số acc bên dưới
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={async () => {
+              await Clipboard.setStringAsync(digitsForGarena);
+              onToast(`Đã copy ${digitsForGarena}`);
+            }}
+            style={styles.copyPhonePill}
+          >
+            <Ionicons name="copy-outline" size={14} color="#38BDF8" />
+            <Text style={styles.copyPhoneText}>Copy SĐT</Text>
+          </Pressable>
+        </View>
+
+        {/* Thanh hướng dẫn + điền lại SĐT nếu cần */}
+        <View style={styles.helperStrip}>
+          <Text style={styles.helperText} numberOfLines={1}>
+            Đã chuẩn bị sẵn số <Text style={{ color: '#F8FAFC', fontWeight: '800' }}>{digitsForGarena}</Text> (+84)
+          </Text>
+          <Pressable
+            onPress={() => {
+              webViewRef.current?.injectJavaScript(buildAutofillPhoneJs(digitsForGarena));
+              onToast('Đã điền SĐT vào ô Số điện thoại');
+            }}
+            style={styles.refillBtn}
+          >
+            <Ionicons name="create-outline" size={13} color="#0B1120" />
+            <Text style={styles.refillText}>Điền lại SĐT</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => webViewRef.current?.reload()}
+            style={styles.reloadIconBtn}
+          >
+            <Ionicons name="refresh" size={15} color="#CBD5E1" />
+          </Pressable>
+        </View>
+
+        {/* Khung WebView Garena trực tiếp */}
+        {Platform.OS === 'web' ? (
+          <View style={styles.webUnsupported}>
+            <Text style={styles.webUnsupportedText}>
+              Trình kiểm tra trực tiếp Garena Recovery hoạt động đầy đủ trên iPhone (.ipa). Bạn có
+              thể chọn nhanh số lượng acc phía dưới.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ flex: 1 }}>
+            {loading && (
+              <View style={styles.loadingBar}>
+                <ActivityIndicator size="small" color="#38BDF8" />
+                <Text style={styles.loadingText}>Đang tải account.garena.com/recovery...</Text>
+              </View>
+            )}
+            <NativeWebView
+              ref={webViewRef}
+              source={{ uri: 'https://account.garena.com/recovery#/' }}
+              style={{ flex: 1, backgroundColor: '#FFFFFF' }}
+              userAgent={MOBILE_SAFARI_UA}
+              sharedCookiesEnabled
+              javaScriptEnabled
+              onLoadStart={() => setLoading(true)}
+              onLoadEnd={() => {
+                setLoading(false);
+                webViewRef.current?.injectJavaScript(buildAutofillPhoneJs(digitsForGarena));
+              }}
+              onMessage={(event: WebViewMessageEvent) => {
+                try {
+                  const data = JSON.parse(event.nativeEvent.data);
+                  if (data?.type === 'GARENA_COUNT_SCAN' && typeof data.count === 'number') {
+                    onToast(`${data.note || 'Đã đọc từ trang'} → Lưu ${data.count}/3 acc`);
+                    void handleApplyCount(data.count);
+                  } else if (data?.type === 'GARENA_SCAN_UNCLEAR') {
+                    onToast(
+                      'Hãy hoàn tất xác minh Garena trước, hoặc chạm trực tiếp số 0 / 1 / 2 / 3 ở dưới'
+                    );
+                  }
+                } catch {
+                  // Ignore non-JSON page messages
+                }
+              }}
+            />
+          </View>
+        )}
+
+        {/* Thanh dưới: Quét kết quả hoặc Chạm trực tiếp 0 / 1 / 2 (Xanh lá) / 3 (Đỏ) để nhập ngược */}
+        <View style={styles.bottomBar}>
+          <Pressable
+            disabled={savingCount}
+            onPress={() => webViewRef.current?.injectJavaScript(SCAN_RECOVERY_ACCOUNTS_JS)}
+            style={styles.scanPageBtn}
+          >
+            <Ionicons name="scan-outline" size={16} color="#0B1120" />
+            <Text style={styles.scanPageText}>Đọc trang</Text>
+          </Pressable>
+
+          <View style={styles.quickNumsRow}>
+            {[0, 1, 2, 3].map((num) => {
+              const isRed = num >= 3;
+              const isCurrent = num === currentCount;
+              const color = isRed ? '#EF4444' : '#10B981';
+              return (
+                <Pressable
+                  key={num}
+                  disabled={savingCount}
+                  onPress={() => handleApplyCount(num)}
+                  style={[
+                    styles.numChoiceBtn,
+                    {
+                      borderColor: color,
+                      backgroundColor: isCurrent
+                        ? isRed
+                          ? 'rgba(239, 68, 68, 0.25)'
+                          : 'rgba(16, 185, 129, 0.25)'
+                        : '#0B1120',
+                    },
+                  ]}
+                >
+                  <Text style={[styles.numChoiceText, { color }]}>{num}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#0B1120',
+    paddingTop: 46,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+  },
+  closeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 64,
+  },
+  closeText: {
+    color: '#38BDF8',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  title: {
+    color: '#F8FAFC',
+    fontSize: 14,
+    fontWeight: '900',
+  },
+  subTitle: {
+    color: '#64748B',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  copyPhonePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#131C31',
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  copyPhoneText: {
+    color: '#38BDF8',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  helperStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+  },
+  helperText: {
+    flex: 1,
+    color: '#94A3B8',
+    fontSize: 12,
+  },
+  refillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#38BDF8',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  refillText: {
+    color: '#0B1120',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  reloadIconBtn: {
+    width: 30,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: '#131C31',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    backgroundColor: '#0F172A',
+  },
+  loadingText: {
+    color: '#94A3B8',
+    fontSize: 12,
+  },
+  webUnsupported: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  webUnsupportedText: {
+    color: '#94A3B8',
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  bottomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#0F172A',
+    borderTopWidth: 1,
+    borderTopColor: '#1E293B',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  scanPageBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#38BDF8',
+    paddingHorizontal: 12,
+    height: 42,
+    borderRadius: 11,
+  },
+  scanPageText: {
+    color: '#0B1120',
+    fontSize: 12,
+    fontWeight: '900',
+  },
+  quickNumsRow: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 7,
+  },
+  numChoiceBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  numChoiceText: {
+    fontSize: 17,
+    fontWeight: '900',
+  },
+});
