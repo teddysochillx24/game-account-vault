@@ -1,5 +1,5 @@
 import { AccountDraft, GameAccount, GameType } from '../types/account';
-import { normalizePhoneDigits, parsePhoneAndChangeDate } from './phoneParser';
+import { normalizePhoneDigits, parseRichPhoneField } from './phoneParser';
 
 export interface ParsedBatchItem {
   index: number;
@@ -71,9 +71,11 @@ function parseSingle5LineBlock(
 
   let cursor = 0;
   let stt = fallbackStt;
-  const firstSttMatch = lines[0].match(/^(?:#|stt\s*[:=#]?\s*)?(\d{1,6})\.?$/i);
+  let sttTag: string | undefined;
+  const firstSttMatch = lines[0].match(/^(?:#|stt\s*[:=#]?\s*)?(\d{1,6})(?:\s+([A-Za-z0-9._-]+))?\.?$/i);
   if (firstSttMatch) {
     stt = parseInt(firstSttMatch[1], 10);
+    sttTag = firstSttMatch[2]?.trim() || undefined;
     cursor = 1;
   }
 
@@ -85,7 +87,7 @@ function parseSingle5LineBlock(
   const rawMail = normalizePlaceholder(payloadLines[2] || '');
   const rawAuthen = normalizePlaceholder(payloadLines.slice(3).join('') || '');
 
-  const parsedPhone = parsePhoneAndChangeDate(rawPhone);
+  const parsedPhone = parseRichPhoneField(rawPhone);
   const finalPhone = parsedPhone.phone ? normalizePhoneDigits(parsedPhone.phone) : '';
 
   if (!tkMk.username) return null;
@@ -101,10 +103,12 @@ function parseSingle5LineBlock(
     draft: {
       game,
       stt,
+      sttTag,
       username: tkMk.username,
       password: tkMk.password || '(Chưa nhập MK)',
       phone: finalPhone,
       phoneChangeDate: parsedPhone.phoneChangeDate || '',
+      phoneHolder: parsedPhone.phoneHolder || undefined,
       email: rawMail,
       authenticatorSecret: rawAuthen.replace(/\s+/g, ''),
       ownedSkinIds: [],

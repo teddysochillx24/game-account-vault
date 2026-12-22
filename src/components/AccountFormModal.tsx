@@ -14,12 +14,20 @@ import {
   View,
 } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
-import { AccountDraft, GAME_LABELS, GameAccount, GameSkinItem, GameType } from '../types/account';
+import {
+  AccountDraft,
+  GAME_LABELS,
+  GameAccount,
+  GameSkinItem,
+  GameType,
+  PhoneNumberRecord,
+} from '../types/account';
 import { parseBatchAccountsText } from '../utils/batchAccountParser';
 import {
   getPhoneChangeStatus,
   normalizeChangeDate,
-  parsePhoneAndChangeDate,
+  normalizePhoneDigits,
+  parseRichPhoneField,
 } from '../utils/phoneParser';
 import { parseSmartAccountText } from '../utils/smartPaste';
 import { generateTotp } from '../utils/totp';
@@ -29,6 +37,7 @@ interface AccountFormModalProps {
   visible: boolean;
   activeGame: GameType;
   existingGameAccounts: GameAccount[];
+  phones?: PhoneNumberRecord[];
   editingAccount: GameAccount | null;
   initialBatchMode?: boolean;
   prefillSkinDraft?: { ownedSkinIds: string[]; reportedTotalSkins?: number } | null;
@@ -45,6 +54,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   visible,
   activeGame,
   existingGameAccounts,
+  phones = [],
   editingAccount,
   initialBatchMode = false,
   prefillSkinDraft,
@@ -63,10 +73,13 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
 
   const [game, setGame] = useState<GameType>(activeGame);
   const [sttText, setSttText] = useState('');
+  const [sttTag, setSttTag] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [phoneChangeDate, setPhoneChangeDate] = useState('');
+  const [phoneHolder, setPhoneHolder] = useState('');
+  const [installmentNote, setInstallmentNote] = useState('');
   const [email, setEmail] = useState('');
   const [authenticatorSecret, setAuthenticatorSecret] = useState('');
   const [ownedSkinIds, setOwnedSkinIds] = useState<string[]>([]);
@@ -92,10 +105,13 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setEntryMode('single');
       setGame(editingAccount.game);
       setSttText(String(editingAccount.stt));
+      setSttTag(editingAccount.sttTag || '');
       setUsername(editingAccount.username);
       setPassword(editingAccount.password);
       setPhone(editingAccount.phone);
       setPhoneChangeDate(editingAccount.phoneChangeDate || '');
+      setPhoneHolder(editingAccount.phoneHolder || '');
+      setInstallmentNote(editingAccount.installmentNote || '');
       setEmail(editingAccount.email);
       setAuthenticatorSecret(editingAccount.authenticatorSecret);
       setOwnedSkinIds(editingAccount.ownedSkinIds || []);
@@ -110,10 +126,13 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setSkipDuplicateUsername(false);
       setGame(activeGame);
       setSttText('');
+      setSttTag('');
       setUsername('');
       setPassword('');
       setPhone('');
       setPhoneChangeDate('');
+      setPhoneHolder('');
+      setInstallmentNote('');
       setEmail('');
       setAuthenticatorSecret('');
       setOwnedSkinIds(prefillSkinDraft?.ownedSkinIds || []);
@@ -237,10 +256,11 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       return;
     }
 
-    const parsedPhone = parsePhoneAndChangeDate(phone);
+    const parsedPhone = parseRichPhoneField(phone);
     const finalChangeDate = phoneChangeDate.trim()
       ? normalizeChangeDate(phoneChangeDate)
       : parsedPhone.phoneChangeDate;
+    const finalHolder = phoneHolder.trim() || parsedPhone.phoneHolder || '';
 
     const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
 
@@ -248,10 +268,13 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       {
         game,
         stt: sttNumber,
+        sttTag: sttTag.trim() || undefined,
         username: username.trim(),
         password: password.trim(),
         phone: parsedPhone.phone,
         phoneChangeDate: finalChangeDate,
+        phoneHolder: finalHolder || undefined,
+        installmentNote: installmentNote.trim() || undefined,
         email: email.trim(),
         authenticatorSecret: authenticatorSecret.trim(),
         ownedSkinIds: game === 'lienquan' ? ownedSkinIds : [],
@@ -266,6 +289,35 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     onClose();
   };
 
+  // Thống kê số acc đang lưu theo từng SĐT theo thời gian thực để gợi ý SIM < 3 acc
+  const phoneUsageMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const acc of existingGameAccounts) {
+      const clean = normalizePhoneDigits(acc.phone || '');
+      if (/^0\d{9}$/.test(clean)) {
+        map.set(clean, (map.get(clean) || 0) + 1);
+      }
+    }
+    for (const p of phones) {
+      const clean = normalizePhoneDigits(p.phone);
+      const linked = map.get(clean) || 0;
+      map.set(clean, Math.max(linked, p.importedAccCount ?? 0));
+    }
+    return map;
+  }, [existingGameAccounts, phones]);
+
+  const availableGreenSims = useMemo(() => {
+    return phones
+      .map((p) => {
+        const clean = normalizePhoneDigits(p.phone);
+        const count = phoneUsageMap.get(clean) ?? 0;
+        return { phone: clean, carrier: p.carrier, count };
+      })
+      .filter((s) => s.count < 3)
+      .sort((a, b) => a.count - b.count)
+      .slice(0, 12);
+  }, [phones, phoneUsageMap]);
+
   const skinSummary = useMemo(() => {
     const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
     return summarizeAccountSkins(
@@ -275,7 +327,12 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     );
   }, [ownedSkinIds, skinCatalog, reportedTotalSkinsText]);
 
-  const livePhoneSplit = parsePhoneAndChangeDate(phone);
+  const livePhoneSplit = parseRichPhoneField(phone);
+  const currentNormPhone = livePhoneSplit.phone ? normalizePhoneDigits(livePhoneSplit.phone) : '';
+  const currentPhoneLiveCount =
+    currentNormPhone && /^0\d{9}$/.test(currentNormPhone)
+      ? phoneUsageMap.get(currentNormPhone) ?? 0
+      : null;
   const effectiveChangeDate = phoneChangeDate.trim()
     ? normalizeChangeDate(phoneChangeDate)
     : livePhoneSplit.phoneChangeDate;
@@ -632,9 +689,9 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </View>
           )}
 
-          {/* SỐ THỨ TỰ (STT) DO NGƯỜI DÙNG NHẬP */}
+          {/* SỐ THỨ TỰ (MÃ ACC) DO NGƯỜI DÙNG NHẬP */}
           <View style={styles.labelRow}>
-            <Text style={styles.inputLabel}>Số thứ tự (STT) *</Text>
+            <Text style={styles.inputLabel}>Mã Acc (STT) *</Text>
             <Pressable
               onPress={() => {
                 setSttText(String(suggestedNextStt));
@@ -643,22 +700,31 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
               style={styles.suggestSttChip}
             >
               <Text style={styles.suggestSttText}>
-                Điền nhanh STT tiếp: #{suggestedNextStt}
+                Điền nhanh Mã tiếp: #{suggestedNextStt}
               </Text>
             </Pressable>
           </View>
 
-          <TextInput
-            style={styles.sttInput}
-            placeholder={`Nhập số thứ tự (Gợi ý: ${suggestedNextStt})`}
-            placeholderTextColor="#475569"
-            keyboardType="number-pad"
-            value={sttText}
-            onChangeText={(t) => {
-              setSttText(t.replace(/[^\d]/g, ''));
-              if (errorMsg) setErrorMsg('');
-            }}
-          />
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+            <TextInput
+              style={[styles.sttInput, { flex: 1.5, marginBottom: 0 }]}
+              placeholder={`Mã Acc (VD: ${suggestedNextStt})`}
+              placeholderTextColor="#475569"
+              keyboardType="number-pad"
+              value={sttText}
+              onChangeText={(t) => {
+                setSttText(t.replace(/[^\d]/g, ''));
+                if (errorMsg) setErrorMsg('');
+              }}
+            />
+            <TextInput
+              style={[styles.input, { flex: 1, marginBottom: 0, textAlign: 'center' }]}
+              placeholder="Nhãn (VD: V10)"
+              placeholderTextColor="#475569"
+              value={sttTag}
+              onChangeText={setSttTag}
+            />
+          </View>
 
           {duplicateSttAccount && (
             <View style={styles.warnBanner}>
@@ -712,31 +778,34 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </Pressable>
           </View>
 
-          {/* 2. Số điện thoại + Ngày đến hạn đổi số */}
+          {/* 2. SĐT / Ngày Thay Số & Chủ giữ SIM */}
           <Text style={styles.inputLabel}>
-            Số điện thoại (10 số đầu) + Hạn đổi số (tùy chọn)
+            SĐT / Ngày Thay Số (tự tách 0877462171 - Quyền 7/12)
           </Text>
           <View style={styles.phoneRow}>
             <TextInput
               style={[styles.input, { flex: 1.5, marginBottom: 0 }]}
-              placeholder="VD: 0935099123 28/12"
+              placeholder="VD: 0877462171 - Quyền 7/12"
               placeholderTextColor="#475569"
               keyboardType="default"
               value={phone}
               onChangeText={setPhone}
               onBlur={() => {
-                const split = parsePhoneAndChangeDate(phone);
-                if (split.phoneChangeDate) {
+                const split = parseRichPhoneField(phone);
+                if (split.phone) {
                   setPhone(split.phone);
-                  if (!phoneChangeDate.trim()) {
-                    setPhoneChangeDate(split.phoneChangeDate);
-                  }
+                }
+                if (split.phoneChangeDate && !phoneChangeDate.trim()) {
+                  setPhoneChangeDate(split.phoneChangeDate);
+                }
+                if (split.phoneHolder && !phoneHolder.trim()) {
+                  setPhoneHolder(split.phoneHolder);
                 }
               }}
             />
             <TextInput
               style={[styles.input, { flex: 0.9, marginBottom: 0, textAlign: 'center' }]}
-              placeholder="Ngày đổi (28/12)"
+              placeholder="Ngày (7/12)"
               placeholderTextColor="#475569"
               keyboardType="numbers-and-punctuation"
               maxLength={10}
@@ -750,6 +819,56 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             />
           </View>
 
+          <TextInput
+            style={styles.input}
+            placeholder="Người giữ số / Ghi chú SIM (VD: Quyền, A Huy, Itel, Trắng...)"
+            placeholderTextColor="#475569"
+            value={phoneHolder}
+            onChangeText={setPhoneHolder}
+          />
+
+          {/* Chọn nhanh SIM còn dưới 3 acc theo thời gian thực */}
+          {availableGreenSims.length > 0 && (
+            <View style={{ marginBottom: 14, marginTop: -4 }}>
+              <Text style={{ color: '#10B981', fontSize: 11, fontWeight: '700', marginBottom: 6 }}>
+                Chọn nhanh SIM còn chỗ (&lt; 3 acc):
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6 }}
+              >
+                {availableGreenSims.map((sim) => (
+                  <Pressable
+                    key={sim.phone}
+                    onPress={() => {
+                      setPhone(sim.phone);
+                      if (sim.carrier && !phoneHolder.trim()) {
+                        setPhoneHolder(sim.carrier);
+                      }
+                    }}
+                    style={[
+                      styles.simQuickChip,
+                      currentNormPhone === sim.phone && styles.simQuickChipActive,
+                    ]}
+                  >
+                    <Text style={styles.simQuickNum}>{sim.phone}</Text>
+                    <Text style={styles.simQuickCount}>{sim.count}/3</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </View>
+          )}
+
+          {currentPhoneLiveCount !== null && currentPhoneLiveCount >= 3 && (
+            <View style={[styles.warnBanner, { borderColor: '#EF4444', backgroundColor: 'rgba(239, 68, 68, 0.14)' }]}>
+              <Ionicons name="alert-circle" size={16} color="#EF4444" />
+              <Text style={[styles.warnText, { color: '#FCA5A5' }]}>
+                SĐT {currentNormPhone} hiện đã lưu {currentPhoneLiveCount}/3 acc (Đỏ). Hãy cân nhắc chọn SIM xanh lá còn trống!
+              </Text>
+            </View>
+          )}
+
           {(livePhoneSplit.phoneChangeDate !== '' || phoneChangeStatus !== null) && (
             <View style={styles.phonePreviewPill}>
               <Ionicons name="calendar-outline" size={15} color="#FBBF24" />
@@ -760,11 +879,23 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </View>
           )}
 
-          {/* 3. Email */}
-          <Text style={styles.inputLabel}>Email</Text>
+          {/* 3. Khách Đang Góp */}
+          <Text style={styles.inputLabel}>Khách Đang Góp</Text>
           <TextInput
             style={styles.input}
-            placeholder="VD: example@gmail.com"
+            placeholder="Thông tin khách đang trả góp (nếu có)"
+            placeholderTextColor="#475569"
+            value={installmentNote}
+            onChangeText={setInstallmentNote}
+          />
+
+          {/* 4. Gmail Đang Cầm Đợi Xoá / Email */}
+          <Text style={styles.inputLabel}>
+            {game === 'lienquan' ? 'Gmail Đang Cầm Đợi Xoá' : 'Email'}
+          </Text>
+          <TextInput
+            style={styles.input}
+            placeholder="VD: example@gmail.com | pass 17/12 hoặc mail Quyền"
             placeholderTextColor="#475569"
             keyboardType="email-address"
             autoCapitalize="none"
@@ -1427,5 +1558,30 @@ const styles = StyleSheet.create({
   batchItemMeta: {
     color: '#94A3B8',
     fontSize: 11,
+  },
+  simQuickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.4)',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  simQuickChipActive: {
+    backgroundColor: 'rgba(16, 185, 129, 0.25)',
+    borderColor: '#10B981',
+  },
+  simQuickNum: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  simQuickCount: {
+    color: '#10B981',
+    fontSize: 11,
+    fontWeight: '900',
   },
 });

@@ -164,7 +164,8 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
             <Text style={styles.closeText}>Đóng</Text>
           </Pressable>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            {gameTheme.short} • STT #{account.stt}
+            {gameTheme.short} • Mã #{account.stt}
+            {account.sttTag ? ` ${account.sttTag}` : ''}
           </Text>
           <Pressable
             onPress={() => {
@@ -255,9 +256,13 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
 
             <FieldRow
               icon="call-outline"
-              label="Số điện thoại"
-              value={account.phone || 'Chưa cập nhật'}
-              isEmpty={!account.phone}
+              label="SĐT / Ngày Thay Số"
+              value={
+                [account.phone, account.phoneHolder]
+                  .filter(Boolean)
+                  .join(' • ') || 'Chưa cập nhật'
+              }
+              isEmpty={!account.phone && !account.phoneHolder}
               extraAction={
                 account.phone
                   ? {
@@ -289,15 +294,35 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
               </>
             ) : null}
 
+            {account.installmentNote ? (
+              <>
+                <View style={styles.divider} />
+                <FieldRow
+                  icon="wallet-outline"
+                  label="Khách Đang Góp"
+                  value={account.installmentNote}
+                  onCopy={() =>
+                    onCopyText('Khách đang góp', account.installmentNote || '')
+                  }
+                />
+              </>
+            ) : null}
+
             <View style={styles.divider} />
 
             <FieldRow
               icon="mail-outline"
-              label="Email"
+              label={
+                account.game === 'lienquan'
+                  ? 'Gmail Đang Cầm Đợi Xoá'
+                  : 'Email'
+              }
               value={account.email || 'Chưa cập nhật'}
               isEmpty={!account.email}
               onCopy={
-                account.email ? () => onCopyText('Email', account.email) : undefined
+                account.email
+                  ? () => onCopyText('Gmail / Email', account.email)
+                  : undefined
               }
             />
 

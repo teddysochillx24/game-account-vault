@@ -38,19 +38,25 @@ export interface GameAccount {
   id: string;
   /** Phân luồng cố định 2 tựa game: Liên Quân Mobile hoặc Free Fire */
   game: GameType;
-  /** Số thứ tự do người dùng nhập để định danh chính xác, không tìm nhầm */
+  /** Số thứ tự / Mã Acc do người dùng nhập để định danh chính xác, không tìm nhầm */
   stt: number;
+  /** Nhãn phụ đi kèm Mã Acc (VD: "V10" trong "775 V10") */
+  sttTag?: string;
   /** Tài khoản đăng nhập */
   username: string;
   /** Mật khẩu đăng nhập */
   password: string;
-  /** Số điện thoại đăng ký / liên kết (10 số đầu) */
+  /** Số điện thoại đăng ký / liên kết (10 số) */
   phone: string;
   /** Ngày/tháng đến hạn đổi số điện thoại cho khách (DD/MM) */
   phoneChangeDate?: string;
-  /** Email đăng ký / liên kết */
+  /** Chủ giữ SIM / Ghi chú SĐT (VD: "Quyền", "A Huy", "Trắng thông tin", "số Quyền 42") */
+  phoneHolder?: string;
+  /** Thông tin Khách Đang Góp */
+  installmentNote?: string;
+  /** Email hoặc Gmail đang cầm đợi xoá (VD: "mail@gmail.com | pass 17/12") */
   email: string;
-  /** Secret Key 2FA (Base32 hoặc link otpauth://) */
+  /** Secret Key 2FA / AU Nếu Có (Base32 hoặc link otpauth://) */
   authenticatorSecret: string;
   /** Danh sách ID trang phục hiện có của tài khoản Liên Quân */
   ownedSkinIds?: string[];
@@ -111,6 +117,8 @@ export interface VaultSettings {
   googleExcelSyncUrl?: string;
   /** Link Google Sheets / Drive riêng cho danh sách Số điện thoại (tùy chọn) */
   googlePhoneExcelUrl?: string;
+  /** Link Google Sheets / Drive riêng cho kho Liên Quân (tùy chọn) */
+  googleLqExcelUrl?: string;
 }
 
 export interface AutoSnapshotMeta {

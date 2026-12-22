@@ -8,6 +8,7 @@ import {
   AppState,
   AppStateStatus,
   FlatList,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -36,12 +37,19 @@ import { getCurrentGoogleUser } from './src/services/supabaseService';
 import { checkAppUpdates } from './src/services/updateService';
 import { getPhoneChangeStatus, normalizePhoneDigits } from './src/utils/phoneParser';
 import {
+  exportLienQuanToExcel,
+  exportVaultToExcel,
+  fetchAndParseExcelFromGoogleLink,
+  pickAndParseExcelFile,
+} from './src/services/excelService';
+import {
   DEFAULT_SETTINGS,
   loadPhoneRecords,
   loadVaultAccounts,
   loadVaultSettings,
   normalizePhoneRecords,
   performSilentAutoBackup,
+  reconcilePhonesWithAccounts,
   savePhoneRecords,
   saveVaultAccounts,
   saveVaultSettings,
@@ -75,6 +83,9 @@ function VaultApp() {
   const [phoneManagerActive, setPhoneManagerActive] = useState(false);
   const [formTargetGame, setFormTargetGame] = useState<GameType>('lienquan');
   const [formInitialBatchMode, setFormInitialBatchMode] = useState(false);
+  const [vaultExcelModalVisible, setVaultExcelModalVisible] = useState(false);
+  const [vaultGoogleUrl, setVaultGoogleUrl] = useState('');
+  const [vaultExcelBusy, setVaultExcelBusy] = useState(false);
   const [prefillSkinDraft, setPrefillSkinDraft] = useState<{
     ownedSkinIds: string[];
     reportedTotalSkins?: number;
@@ -219,15 +230,25 @@ function VaultApp() {
   }, [settings]);
 
   /**
-   * Lưu kho chính + TỰ ĐỘNG SAO LƯU NGẦM KHÔNG CẦN HỎI (Local Snapshot + Google Cloud).
+   * Lưu kho chính + TỰ ĐỘNG HÓA ĐỒNG BỘ SĐT THỜI GIAN THỰC + TỰ ĐỘNG SAO LƯU NGẦM.
    */
   const persistAccountsWithAutoBackup = async (
     nextAccounts: GameAccount[],
-    nextPhones: PhoneNumberRecord[] = phonesRef.current
+    explicitPhones?: PhoneNumberRecord[]
   ) => {
+    const prevAccounts = accountsRef.current;
+    const basePhones = explicitPhones ?? phonesRef.current;
+    const reconciledPhones = reconcilePhonesWithAccounts(
+      basePhones,
+      prevAccounts,
+      nextAccounts
+    );
+
     setAccounts(nextAccounts);
+    setPhones(reconciledPhones);
     await saveVaultAccounts(nextAccounts);
-    performSilentAutoBackup(nextAccounts, 'auto_change', nextPhones).catch(() => {});
+    await savePhoneRecords(reconciledPhones);
+    performSilentAutoBackup(nextAccounts, 'auto_change', reconciledPhones).catch(() => {});
   };
 
   const persistPhonesWithBackup = async (nextPhones: PhoneNumberRecord[]) => {
@@ -506,7 +527,91 @@ function VaultApp() {
       await saveVaultAccounts(nextAccounts);
     }
 
-    performSilentAutoBackup(nextAccounts, 'auto_change', nextPhones).catch(() => {});
+    const reconciledPhones = reconcilePhonesWithAccounts(
+      nextPhones,
+      accounts,
+      nextAccounts,
+      true
+    );
+    setPhones(reconciledPhones);
+    await savePhoneRecords(reconciledPhones);
+
+    performSilentAutoBackup(nextAccounts, 'auto_change', reconciledPhones).catch(() => {});
+  };
+
+  const openVaultExcelModal = () => {
+    const defaultLq =
+      settings.googleLqExcelUrl || process.env.EXPO_PUBLIC_DEFAULT_LQ_SHEET_URL || '';
+    const defaultGeneral =
+      activeGame === 'lienquan'
+        ? defaultLq
+        : settings.googleExcelSyncUrl || '';
+    setVaultGoogleUrl(defaultGeneral);
+    setVaultExcelModalVisible(true);
+  };
+
+  const handleVaultImportExcelFile = async () => {
+    if (!activeGame) return;
+    try {
+      setVaultExcelBusy(true);
+      const parsed = await pickAndParseExcelFile(activeGame);
+      if (!parsed) return;
+      await handleImportExcelBundle(parsed.accounts, parsed.phones, 'merge');
+      setVaultExcelModalVisible(false);
+      showToast(
+        `Đã nhập ${parsed.accounts.length} acc${parsed.phones.length > 0 ? ` & ${parsed.phones.length} SĐT` : ''} từ Excel!`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi đọc file Excel');
+    } finally {
+      setVaultExcelBusy(false);
+    }
+  };
+
+  const handleVaultImportGoogleLink = async (mode: 'merge' | 'replace') => {
+    if (!activeGame || !vaultGoogleUrl.trim()) {
+      showToast('Vui lòng dán link Google Sheets chứa danh sách tài khoản');
+      return;
+    }
+    try {
+      setVaultExcelBusy(true);
+      const parsed = await fetchAndParseExcelFromGoogleLink(
+        vaultGoogleUrl.trim(),
+        activeGame
+      );
+      if (activeGame === 'lienquan') {
+        await handleUpdateSettings({
+          ...settings,
+          googleLqExcelUrl: vaultGoogleUrl.trim(),
+        });
+      }
+      await handleImportExcelBundle(parsed.accounts, parsed.phones, mode);
+      setVaultExcelModalVisible(false);
+      showToast(
+        `Đồng bộ Google xong: ${parsed.accounts.length} tài khoản (SĐT cập nhật tự động)!`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không tải được từ Link Google');
+    } finally {
+      setVaultExcelBusy(false);
+    }
+  };
+
+  const handleVaultExportExcel = async () => {
+    try {
+      setVaultExcelBusy(true);
+      if (activeGame === 'lienquan') {
+        await exportLienQuanToExcel(accounts);
+        showToast('Đã xuất Excel Liên Quân (6 cột chuẩn)!');
+      } else {
+        await exportVaultToExcel(accounts, phones);
+        showToast('Đã xuất toàn bộ Kho ra Excel (.xlsx)!');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Lỗi xuất Excel');
+    } finally {
+      setVaultExcelBusy(false);
+    }
   };
 
   const cycleSortOrder = () => {
@@ -555,8 +660,11 @@ function VaultApp() {
         String(acc.stt) === qStt || `#${acc.stt}`.toLowerCase().includes(q);
       return (
         sttMatch ||
+        (acc.sttTag || '').toLowerCase().includes(q) ||
         acc.username.toLowerCase().includes(q) ||
         acc.phone.toLowerCase().includes(q) ||
+        (acc.phoneHolder || '').toLowerCase().includes(q) ||
+        (acc.installmentNote || '').toLowerCase().includes(q) ||
         (acc.phoneChangeDate || '').toLowerCase().includes(q) ||
         acc.email.toLowerCase().includes(q)
       );
@@ -577,6 +685,22 @@ function VaultApp() {
       return b.createdAt - a.createdAt;
     });
   }, [currentGameAccounts, filterStatus, searchQuery, sortOrder, nowMs]);
+
+  const phoneCountsMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const acc of accounts) {
+      const clean = normalizePhoneDigits(acc.phone || '');
+      if (/^0\d{9}$/.test(clean)) {
+        map[clean] = (map[clean] || 0) + 1;
+      }
+    }
+    for (const p of phones) {
+      const clean = normalizePhoneDigits(p.phone);
+      const linked = map[clean] || 0;
+      map[clean] = Math.max(linked, p.importedAccCount ?? 0);
+    }
+    return map;
+  }, [accounts, phones]);
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? null,
@@ -724,6 +848,12 @@ function VaultApp() {
                 </Pressable>
               )}
               <Pressable
+                onPress={openVaultExcelModal}
+                style={styles.iconActionBtn}
+              >
+                <Ionicons name="document-text-outline" size={18} color="#10B981" />
+              </Pressable>
+              <Pressable
                 onPress={() => {
                   setFormTargetGame(activeGame);
                   setEditingAccount(null);
@@ -831,6 +961,7 @@ function VaultApp() {
               <AccountCard
                 account={item}
                 skinCatalog={skinCatalog}
+                phoneCountsMap={phoneCountsMap}
                 nowMs={nowMs}
                 onPress={() => setSelectedAccountId(item.id)}
                 onCopyText={handleCopyText}
@@ -857,22 +988,34 @@ function VaultApp() {
                     : 'Hãy kiểm tra lại Số thứ tự (STT) hoặc đổi bộ lọc trạng thái.'}
                 </Text>
                 {currentGameAccounts.length === 0 && (
-                  <Pressable
-                    onPress={() => {
-                      setFormTargetGame(activeGame);
-                      setEditingAccount(null);
-                      setFormVisible(true);
-                    }}
-                    style={[
-                      styles.emptyCtaBtn,
-                      { backgroundColor: activeGameTheme?.accent || '#38BDF8' },
-                    ]}
-                  >
-                    <Ionicons name="add-circle-outline" size={19} color="#0B1120" />
-                    <Text style={styles.emptyCtaText}>
-                      Nhập Acc {activeGameTheme?.short} đầu tiên
-                    </Text>
-                  </Pressable>
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <Pressable
+                      onPress={() => {
+                        setFormTargetGame(activeGame);
+                        setEditingAccount(null);
+                        setFormVisible(true);
+                      }}
+                      style={[
+                        styles.emptyCtaBtn,
+                        { backgroundColor: activeGameTheme?.accent || '#38BDF8' },
+                      ]}
+                    >
+                      <Ionicons name="add-circle-outline" size={19} color="#0B1120" />
+                      <Text style={styles.emptyCtaText}>
+                        Nhập Acc {activeGameTheme?.short}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={openVaultExcelModal}
+                      style={[
+                        styles.emptyCtaBtn,
+                        { backgroundColor: '#10B981' },
+                      ]}
+                    >
+                      <Ionicons name="document-text-outline" size={18} color="#0B1120" />
+                      <Text style={styles.emptyCtaText}>Nhập Excel</Text>
+                    </Pressable>
+                  </View>
                 )}
               </View>
             }
@@ -909,6 +1052,7 @@ function VaultApp() {
         visible={formVisible}
         activeGame={formTargetGame}
         existingGameAccounts={accounts}
+        phones={phones}
         editingAccount={editingAccount}
         initialBatchMode={formInitialBatchMode}
         prefillSkinDraft={prefillSkinDraft}
@@ -981,6 +1125,84 @@ function VaultApp() {
         onClose={() => setUpdateModalVisible(false)}
         onToast={showToast}
       />
+
+      {/* Modal Nhập / Xuất Excel & Link Google trực tiếp cho Kho Tài khoản */}
+      <Modal
+        visible={vaultExcelModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setVaultExcelModalVisible(false)}
+      >
+        <View style={styles.excelModalBackdrop}>
+          <View style={styles.excelModalCard}>
+            <View style={styles.excelModalHeader}>
+              <Text style={styles.excelModalTitle}>
+                Excel & Link Google • {activeGameTheme?.short}
+              </Text>
+              <Pressable onPress={() => setVaultExcelModalVisible(false)}>
+                <Ionicons name="close" size={22} color="#94A3B8" />
+              </Pressable>
+            </View>
+
+            <Text style={styles.excelModalDesc}>
+              Hỗ trợ đúng 6 cột: Mã Acc | Tài Khoản | MK | SĐT / Ngày Thay Số | AU Nếu Có |
+              Khách Đang Góp | Gmail Đang Cầm Đợi Xoá. Khi nhập sẽ tự đồng bộ SĐT thời gian thực!
+            </Text>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+              <Pressable
+                disabled={vaultExcelBusy}
+                onPress={handleVaultImportExcelFile}
+                style={[styles.excelModalBtn, { backgroundColor: '#10B981', flex: 1 }]}
+              >
+                <Ionicons name="folder-open-outline" size={16} color="#0B1120" />
+                <Text style={styles.excelModalBtnText}>Chọn file Excel</Text>
+              </Pressable>
+
+              <Pressable
+                disabled={vaultExcelBusy}
+                onPress={handleVaultExportExcel}
+                style={[styles.excelModalBtn, { backgroundColor: '#F59E0B', flex: 1 }]}
+              >
+                <Ionicons name="share-outline" size={16} color="#0B1120" />
+                <Text style={styles.excelModalBtnText}>Xuất Excel</Text>
+              </Pressable>
+            </View>
+
+            <TextInput
+              style={styles.excelUrlInput}
+              placeholder="https://docs.google.com/spreadsheets/d/..."
+              placeholderTextColor="#475569"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              value={vaultGoogleUrl}
+              onChangeText={setVaultGoogleUrl}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Pressable
+                disabled={vaultExcelBusy}
+                onPress={() => handleVaultImportGoogleLink('merge')}
+                style={[styles.excelModalBtn, { backgroundColor: '#38BDF8', flex: 1 }]}
+              >
+                {vaultExcelBusy ? (
+                  <ActivityIndicator size="small" color="#0B1120" />
+                ) : (
+                  <Text style={styles.excelModalBtnText}>Tải & Gộp Google</Text>
+                )}
+              </Pressable>
+              <Pressable
+                disabled={vaultExcelBusy}
+                onPress={() => handleVaultImportGoogleLink('replace')}
+                style={styles.excelReplaceBtn}
+              >
+                <Text style={styles.excelReplaceText}>Ghi đè</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Thông báo Toast */}
       {toastMsg && (
@@ -1288,6 +1510,78 @@ const styles = StyleSheet.create({
   privacyCurtainTitle: {
     color: '#F8FAFC',
     fontSize: 20,
+    fontWeight: '800',
+  },
+  excelModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.82)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  excelModalCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: '#131C31',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 18,
+  },
+  excelModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  excelModalTitle: {
+    color: '#F8FAFC',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  excelModalDesc: {
+    color: '#94A3B8',
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: 14,
+  },
+  excelModalBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 11,
+  },
+  excelModalBtnText: {
+    color: '#0B1120',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  excelUrlInput: {
+    backgroundColor: '#0B1120',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    color: '#F8FAFC',
+    fontSize: 13,
+    marginBottom: 10,
+  },
+  excelReplaceBtn: {
+    backgroundColor: 'rgba(245, 158, 11, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  excelReplaceText: {
+    color: '#FBBF24',
+    fontSize: 13,
     fontWeight: '800',
   },
 });

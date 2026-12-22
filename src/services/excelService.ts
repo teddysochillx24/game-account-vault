@@ -11,9 +11,10 @@ import {
 } from '../types/account';
 import {
   detectVietnameseCarrier,
+  formatCombinedPhoneField,
   normalizeChangeDate,
   normalizePhoneDigits,
-  parsePhoneAndChangeDate,
+  parseRichPhoneField,
 } from '../utils/phoneParser';
 import { generateId } from './cryptoService';
 import { normalizeVietnameseText } from './skinCatalogService';
@@ -111,20 +112,107 @@ export function resolveGoogleExcelDownloadUrl(rawUrl: string): {
   return { downloadUrl: withProto, isGoogle: false };
 }
 
+function buildLienQuanSheetRows(
+  list: GameAccount[]
+): Record<string, string | number>[] {
+  return [...list]
+    .sort((a, b) => a.stt - b.stt)
+    .map((acc) => ({
+      'Mã Acc': acc.sttTag ? `${acc.stt} ${acc.sttTag}` : acc.stt,
+      'Tài Khoản | MK': `${acc.username} | ${acc.password}`,
+      'SĐT / Ngày Thay Số': formatCombinedPhoneField(
+        acc.phone,
+        acc.phoneChangeDate,
+        acc.phoneHolder
+      ),
+      'AU Nếu Có': acc.authenticatorSecret || '',
+      'Khách Đang Góp': acc.installmentNote || '',
+      'Gmail Đang Cầm Đợi Xoá': acc.email || '',
+    }));
+}
+
+/**
+ * Xuất riêng Kho Liên Quân Mobile đúng 100% 6 cột mẫu Google Sheet người dùng.
+ */
+export async function exportLienQuanToExcel(
+  accounts: GameAccount[]
+): Promise<{ fileName: string; totalAccounts: number }> {
+  const wb = XLSX.utils.book_new();
+  const lqAccounts = accounts.filter((a) => a.game === 'lienquan');
+  const rows =
+    lqAccounts.length > 0
+      ? buildLienQuanSheetRows(lqAccounts)
+      : [
+          {
+            'Mã Acc': 700,
+            'Tài Khoản | MK': 'taikhoan | matkhau',
+            'SĐT / Ngày Thay Số': '0877462171 - Quyền 7/12',
+            'AU Nếu Có': '',
+            'Khách Đang Góp': '',
+            'Gmail Đang Cầm Đợi Xoá': '',
+          },
+        ];
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 11 },
+    { wch: 28 },
+    { wch: 28 },
+    { wch: 22 },
+    { wch: 20 },
+    { wch: 32 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Trang tính1');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const fileName = `kho-lienquan-${dateTag}.xlsx`;
+  const arrayBuffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const bytes = new Uint8Array(arrayBuffer);
+
+  if (Platform.OS === 'web') {
+    const blob = new Blob([bytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    return { fileName, totalAccounts: lqAccounts.length };
+  }
+
+  const tempFile = new File(Paths.cache, fileName);
+  await tempFile.write(bytes);
+  const canShare = await Sharing.isAvailableAsync();
+  if (!canShare) {
+    throw new Error('Thiết bị không hỗ trợ chia sẻ tệp Excel');
+  }
+  await Sharing.shareAsync(tempFile.uri, {
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    dialogTitle: 'Lưu hoặc gửi file Excel Kho Liên Quân lên Google Drive',
+    UTI: 'org.openxmlformats.spreadsheetml.sheet',
+  });
+  return { fileName, totalAccounts: lqAccounts.length };
+}
+
 function buildAccountSheetRows(
   list: GameAccount[]
 ): Record<string, string | number>[] {
   return [...list]
     .sort((a, b) => a.stt - b.stt)
     .map((acc) => ({
-      STT: acc.stt,
+      'Mã Acc': acc.sttTag ? `${acc.stt} ${acc.sttTag}` : acc.stt,
       Game: GAME_LABELS[acc.game].name,
-      'Tài khoản': acc.username,
-      'Mật khẩu': acc.password,
-      'Số điện thoại': acc.phone || '',
-      'Ngày đổi số': acc.phoneChangeDate || '',
-      Email: acc.email || '',
-      '2FA / Authenticator': acc.authenticatorSecret || '',
+      'Tài Khoản | MK': `${acc.username} | ${acc.password}`,
+      'SĐT / Ngày Thay Số': formatCombinedPhoneField(
+        acc.phone,
+        acc.phoneChangeDate,
+        acc.phoneHolder
+      ),
+      'AU Nếu Có': acc.authenticatorSecret || '',
+      'Khách Đang Góp': acc.installmentNote || '',
+      'Gmail Đang Cầm Đợi Xoá': acc.email || '',
       'Tình trạng': acc.isSold ? 'Đã bán' : 'Chưa bán',
       'Tổng Skin': acc.reportedTotalSkins ?? (acc.ownedSkinIds?.length || 0),
       'Skin IDs': (acc.ownedSkinIds || []).join(','),
@@ -430,11 +518,21 @@ export function parseExcelWorkbookBytes(
     const userKey = findColumnKey(
       headers,
       ['tai khoan', 'username', 'user', 'tk', 'ten dang nhap'],
-      ['tong acc', 'so acc', 'dang luu']
+      ['tong acc', 'so acc', 'dang luu', '|']
     );
-    const passKey = findColumnKey(headers, ['mat khau', 'password', 'pass', 'mk']);
-    const tkMkKey = findColumnKey(headers, ['tk/mk', 'tk mk', 'tai khoan mat khau']);
+    const passKey = findColumnKey(headers, ['mat khau', 'password', 'pass', 'mk'], ['|']);
+    const tkMkKey = findColumnKey(headers, [
+      'tai khoan | mk',
+      'tai khoan mk',
+      'tk | mk',
+      'tk|mk',
+      'tk/mk',
+      'tk mk',
+      'tai khoan mat khau',
+    ]);
     const phoneKey = findColumnKey(headers, [
+      'sdt / ngay thay so',
+      'sdt ngay thay so',
       'so dien thoai',
       'sdt',
       'dien thoai',
@@ -507,7 +605,7 @@ export function parseExcelWorkbookBytes(
     }
 
     // Sheet Tài khoản (Liên Quân / Free Fire)
-    const sttKey = findColumnKey(headers, ['stt', 'so thu tu', 'ma so', 'id']);
+    const sttKey = findColumnKey(headers, ['ma acc', 'stt', 'so thu tu', 'ma so', 'id']);
     const gameKey = findColumnKey(headers, ['game', 'tua game']);
     const changeDateKey = findColumnKey(headers, [
       'ngay doi so',
@@ -515,14 +613,26 @@ export function parseExcelWorkbookBytes(
       'doi so',
       'change date',
     ]);
-    const mailKey = findColumnKey(headers, ['email', 'mail']);
+    const mailKey = findColumnKey(headers, [
+      'gmail dang cam doi xoa',
+      'gmail doi xoa',
+      'email',
+      'mail',
+      'gmail',
+    ]);
     const authKey = findColumnKey(headers, [
+      'au neu co',
       '2fa',
       'authenticator',
       'authen',
       'auth',
       'secret',
       'ma 2fa',
+    ]);
+    const installmentKey = findColumnKey(headers, [
+      'khach dang gop',
+      'dang gop',
+      'tra gop',
     ]);
     const statusKey = findColumnKey(headers, ['tinh trang', 'trang thai', 'status', 'da ban']);
     const totalSkinKey = findColumnKey(headers, ['tong skin', 'so skin', 'skin']);
@@ -538,11 +648,17 @@ export function parseExcelWorkbookBytes(
 
       if ((!username || !password) && tkMkKey) {
         const combined = formatCellAsText(row[tkMkKey]);
-        const sep = combined.includes('/') ? '/' : combined.includes('|') ? '|' : '-';
+        const sep = combined.includes('|')
+          ? '|'
+          : combined.includes('/')
+            ? '/'
+            : '-';
         const idx = combined.indexOf(sep);
         if (idx > 0) {
           username = username || combined.slice(0, idx).trim();
           password = password || combined.slice(idx + 1).trim();
+        } else if (combined && !username) {
+          username = combined;
         }
       }
 
@@ -552,12 +668,15 @@ export function parseExcelWorkbookBytes(
         ? parseAccountRowGame(formatCellAsText(row[gameKey]), sheetGame)
         : sheetGame;
 
-      const rawStt = sttKey ? parseInt(formatCellAsText(row[sttKey]).replace(/[^\d]/g, ''), 10) : NaN;
+      const rawSttCell = sttKey ? formatCellAsText(row[sttKey]) : '';
+      const sttMatch = rawSttCell.match(/^(\d+)(?:\s+(.+))?$/);
+      const rawStt = sttMatch ? parseInt(sttMatch[1], 10) : NaN;
+      const sttTag = sttMatch?.[2]?.trim() || undefined;
       const stt = Number.isFinite(rawStt) && rawStt > 0 ? rawStt : sttCounters[game]++;
       if (stt >= sttCounters[game]) sttCounters[game] = stt + 1;
 
       const rawPhoneCell = phoneKey ? formatCellAsText(row[phoneKey]) : '';
-      const parsedPhone = parsePhoneAndChangeDate(rawPhoneCell);
+      const parsedPhone = parseRichPhoneField(rawPhoneCell);
       const cleanPhone = parsedPhone.phone ? normalizePhoneDigits(parsedPhone.phone) : '';
 
       const explicitChangeDate = changeDateKey
@@ -586,10 +705,13 @@ export function parseExcelWorkbookBytes(
         id: generateId(),
         game,
         stt,
+        sttTag,
         username,
         password: password || '',
         phone: cleanPhone,
         phoneChangeDate: finalChangeDate || '',
+        phoneHolder: parsedPhone.phoneHolder || undefined,
+        installmentNote: installmentKey ? formatCellAsText(row[installmentKey]) || undefined : undefined,
         email: mailKey ? formatCellAsText(row[mailKey]) : '',
         authenticatorSecret: authKey ? formatCellAsText(row[authKey]).replace(/\s+/g, '') : '',
         ownedSkinIds: game === 'lienquan' ? ownedSkinIds : [],

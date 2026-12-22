@@ -3,13 +3,14 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
 import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
-import { getPhoneChangeStatus } from '../utils/phoneParser';
+import { getPhoneChangeStatus, normalizePhoneDigits } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { TotpBadge } from './TotpBadge';
 
 interface AccountCardProps {
   account: GameAccount;
   skinCatalog: GameSkinItem[];
+  phoneCountsMap?: Record<string, number>;
   nowMs: number;
   onPress: () => void;
   onCopyText: (label: string, value: string) => void;
@@ -19,6 +20,7 @@ interface AccountCardProps {
 export const AccountCard: React.FC<AccountCardProps> = ({
   account,
   skinCatalog,
+  phoneCountsMap,
   nowMs,
   onPress,
   onCopyText,
@@ -28,6 +30,11 @@ export const AccountCard: React.FC<AccountCardProps> = ({
   const totp = hasTotp ? generateTotp(account.authenticatorSecret, nowMs) : null;
   const gameTheme = GAME_LABELS[account.game];
   const changeStatus = getPhoneChangeStatus(account.phoneChangeDate, nowMs);
+  const normPhone = account.phone ? normalizePhoneDigits(account.phone) : '';
+  const livePhoneCount =
+    normPhone && /^0\d{9}$/.test(normPhone)
+      ? phoneCountsMap?.[normPhone] ?? 1
+      : null;
   const skinSummary =
     account.game === 'lienquan' &&
     ((account.ownedSkinIds && account.ownedSkinIds.length > 0) ||
@@ -55,7 +62,9 @@ export const AccountCard: React.FC<AccountCardProps> = ({
             },
           ]}
         >
-          <Text style={[styles.sttLabel, { color: gameTheme.accent }]}>STT</Text>
+          <Text style={[styles.sttLabel, { color: gameTheme.accent }]}>
+            {account.sttTag || 'STT'}
+          </Text>
           <Text style={[styles.sttNumber, { color: '#F8FAFC' }]}>#{account.stt}</Text>
         </View>
 
@@ -76,14 +85,39 @@ export const AccountCard: React.FC<AccountCardProps> = ({
             </Pressable>
           </View>
 
-          {(account.phone.trim() !== '' || account.email.trim() !== '') ? (
+          {(account.phone.trim() !== '' ||
+            (account.phoneHolder || '').trim() !== '' ||
+            account.email.trim() !== '') ? (
             <View style={styles.metaRow}>
-              {account.phone.trim() !== '' && (
+              {(account.phone.trim() !== '' || (account.phoneHolder || '').trim() !== '') && (
                 <View style={styles.metaItem}>
                   <Ionicons name="call-outline" size={12} color="#64748B" />
                   <Text style={styles.metaText} numberOfLines={1}>
-                    {account.phone}
+                    {[account.phone, account.phoneHolder].filter(Boolean).join(' • ')}
                   </Text>
+                  {livePhoneCount !== null && (
+                    <View
+                      style={[
+                        styles.phoneSlotPill,
+                        {
+                          borderColor: livePhoneCount >= 3 ? '#EF4444' : '#10B981',
+                          backgroundColor:
+                            livePhoneCount >= 3
+                              ? 'rgba(239, 68, 68, 0.16)'
+                              : 'rgba(16, 185, 129, 0.16)',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.phoneSlotText,
+                          { color: livePhoneCount >= 3 ? '#EF4444' : '#10B981' },
+                        ]}
+                      >
+                        {livePhoneCount}/3
+                      </Text>
+                    </View>
+                  )}
                 </View>
               )}
               {account.email.trim() !== '' && (
@@ -98,6 +132,15 @@ export const AccountCard: React.FC<AccountCardProps> = ({
           ) : (
             <Text style={styles.noContactText}>Chưa gắn SĐT / Email</Text>
           )}
+
+          {account.installmentNote ? (
+            <View style={styles.installmentPill}>
+              <Ionicons name="wallet-outline" size={11} color="#C084FC" />
+              <Text style={styles.installmentText} numberOfLines={1}>
+                Đang góp: {account.installmentNote}
+              </Text>
+            </View>
+          ) : null}
 
           {changeStatus && (
             <View
@@ -394,6 +437,32 @@ const styles = StyleSheet.create({
   copyPassText: {
     color: '#E2E8F0',
     fontSize: 12,
+    fontWeight: '600',
+  },
+  phoneSlotPill: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    borderWidth: 1,
+  },
+  phoneSlotText: {
+    fontSize: 10,
+    fontWeight: '900',
+  },
+  installmentPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(192, 132, 252, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    marginTop: 4,
+  },
+  installmentText: {
+    color: '#E9D5FF',
+    fontSize: 11,
     fontWeight: '600',
   },
 });

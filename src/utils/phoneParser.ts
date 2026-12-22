@@ -1,6 +1,7 @@
 export interface ParsedPhoneResult {
   phone: string;
   phoneChangeDate: string;
+  phoneHolder?: string;
 }
 
 export interface PhoneChangeStatus {
@@ -289,4 +290,95 @@ export function getSimExpiryStatus(
     };
   }
   return { text: `${formatted} (còn ${diffDays} ngày)`, tone: 'ok', diffDays };
+}
+
+/**
+ * Bóc tách cột "SĐT / Ngày Thay Số" thực tế (VD:
+ * - "0877462171 - Quyền 7/12" -> phone: "0877462171", phoneChangeDate: "07/12", phoneHolder: "Quyền"
+ * - "0878609021 ( 14/12 ) Quyền" -> phone: "0878609021", phoneChangeDate: "14/12", phoneHolder: "Quyền"
+ * - "877614017" -> phone: "0877614017", phoneChangeDate: "", phoneHolder: ""
+ * - "0878 148016 Itel" -> phone: "0878148016", phoneChangeDate: "", phoneHolder: "Itel"
+ * - "số Quyền 42" / "Trắng thông tin" -> phone: "", phoneChangeDate: "", phoneHolder: raw
+ */
+export function parseRichPhoneField(raw: string): ParsedPhoneResult {
+  const cleaned = raw.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) {
+    return { phone: '', phoneChangeDate: '', phoneHolder: '' };
+  }
+
+  let working = cleaned;
+  let phone = '';
+  let phoneChangeDate = '';
+
+  // 1) Tìm SĐT 10 số (cho phép khoảng trắng/dấu chấm ngăn cách như "0878 148016") hoặc 9 số thiếu số 0 đầu ("877614017")
+  const tenDigitMatch = working.match(/(?:\+?84[\s.-]?|0)(?:[35789][\s.-]?\d{2}[\s.-]?\d{3}[\s.-]?\d{3}|\d{9})(?!\d)/);
+  if (tenDigitMatch && tenDigitMatch.index !== undefined) {
+    phone = normalizePhoneDigits(tenDigitMatch[0]);
+    working = (
+      working.slice(0, tenDigitMatch.index) +
+      ' ' +
+      working.slice(tenDigitMatch.index + tenDigitMatch[0].length)
+    ).trim();
+  } else {
+    const nineDigitMatch = working.match(/(?:^|\s)([35789]\d{8})(?=\s|$|[^\d/])/);
+    if (nineDigitMatch && nineDigitMatch.index !== undefined) {
+      phone = normalizePhoneDigits(nineDigitMatch[1]);
+      working = (
+        working.slice(0, nineDigitMatch.index) +
+        ' ' +
+        working.slice(nineDigitMatch.index + nineDigitMatch[0].length)
+      ).trim();
+    }
+  }
+
+  // 2) Tìm ngày đổi số (DD/MM hoặc DD-MM, có thể trong ngoặc "( 14/12 )" hoặc ở giữa/cuối)
+  const dateMatch = working.match(/(?:\(\s*)?(\d{1,2})\s*[/-]\s*(\d{1,2})(?:\s*\))?/);
+  if (dateMatch && dateMatch.index !== undefined) {
+    const d = parseInt(dateMatch[1], 10);
+    const m = parseInt(dateMatch[2], 10);
+    if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
+      phoneChangeDate = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+      working = (
+        working.slice(0, dateMatch.index) +
+        ' ' +
+        working.slice(dateMatch.index + dateMatch[0].length)
+      ).trim();
+    }
+  }
+
+  // 3) Phần còn lại làm Chủ SIM / Ghi chú SĐT ("Quyền", "A Huy", "Bảy", "Trắng thông tin"...)
+  const holder = working
+    .replace(/^[\s\-–—|,.:()]+|[\s\-–—|,.:()]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!phone) {
+    return {
+      phone: '',
+      phoneChangeDate,
+      phoneHolder: holder || cleaned,
+    };
+  }
+
+  return {
+    phone,
+    phoneChangeDate,
+    phoneHolder: holder,
+  };
+}
+
+/**
+ * Ghép SĐT + Ngày đổi số + Chủ SIM thành chuỗi hiển thị chuẩn cột "SĐT / Ngày Thay Số".
+ */
+export function formatCombinedPhoneField(
+  phone?: string,
+  phoneChangeDate?: string,
+  phoneHolder?: string
+): string {
+  const parts = [
+    (phone || '').trim(),
+    (phoneChangeDate || '').trim(),
+    (phoneHolder || '').trim(),
+  ].filter(Boolean);
+  return parts.join(' ').trim();
 }

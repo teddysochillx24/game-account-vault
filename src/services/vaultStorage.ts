@@ -51,6 +51,7 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   },
   googleExcelSyncUrl: '',
   googlePhoneExcelUrl: process.env.EXPO_PUBLIC_DEFAULT_PHONE_SHEET_URL || '',
+  googleLqExcelUrl: process.env.EXPO_PUBLIC_DEFAULT_LQ_SHEET_URL || '',
 };
 
 interface LegacyV1Account {
@@ -58,10 +59,13 @@ interface LegacyV1Account {
   title?: string;
   game?: GameType;
   stt?: number;
+  sttTag?: string;
   username: string;
   password: string;
   phone: string;
   phoneChangeDate?: string;
+  phoneHolder?: string;
+  installmentNote?: string;
   email: string;
   authenticatorSecret: string;
   ownedSkinIds?: string[];
@@ -103,10 +107,13 @@ export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount
       id: item.id,
       game,
       stt,
+      sttTag: (item.sttTag || '').trim() || undefined,
       username: item.username || '',
       password: item.password || '',
       phone: parsedPhone.phone,
       phoneChangeDate: rawChangeDate ? normalizeChangeDate(rawChangeDate) : '',
+      phoneHolder: (item.phoneHolder || '').trim() || undefined,
+      installmentNote: (item.installmentNote || '').trim() || undefined,
       email: item.email || '',
       authenticatorSecret: item.authenticatorSecret || '',
       ownedSkinIds: Array.isArray(item.ownedSkinIds) ? item.ownedSkinIds : [],
@@ -168,6 +175,86 @@ export function normalizePhoneRecords(
     });
   }
   return Array.from(seen.values());
+}
+
+/**
+ * Tự động hóa đồng bộ danh sách Số điện thoại & Tổng acc đang lưu theo thời gian thực
+ * mỗi khi danh sách tài khoản trong Kho thay đổi (thêm / sửa SĐT / xóa / nhập Excel).
+ */
+export function reconcilePhonesWithAccounts(
+  currentPhones: PhoneNumberRecord[],
+  prevAccounts: GameAccount[],
+  nextAccounts: GameAccount[],
+  isBulkImport: boolean = false
+): PhoneNumberRecord[] {
+  const prevCounts = new Map<string, number>();
+  for (const a of prevAccounts) {
+    const clean = normalizePhoneDigits(a.phone || '');
+    if (/^0\d{9}$/.test(clean)) {
+      prevCounts.set(clean, (prevCounts.get(clean) || 0) + 1);
+    }
+  }
+
+  const nextCounts = new Map<string, number>();
+  for (const a of nextAccounts) {
+    const clean = normalizePhoneDigits(a.phone || '');
+    if (/^0\d{9}$/.test(clean)) {
+      nextCounts.set(clean, (nextCounts.get(clean) || 0) + 1);
+    }
+  }
+
+  const phoneMap = new Map<string, PhoneNumberRecord>();
+  const now = Date.now();
+
+  for (const p of currentPhones) {
+    const norm = normalizePhoneDigits(p.phone);
+    if (!norm) continue;
+    phoneMap.set(norm, { ...p, phone: norm });
+  }
+
+  // Tự động thêm các SĐT 10 số mới phát sinh từ tài khoản vào danh sách SIM
+  for (const [norm, nextLinked] of nextCounts.entries()) {
+    if (!phoneMap.has(norm)) {
+      phoneMap.set(norm, {
+        id: `phone_${norm}`,
+        phone: norm,
+        importedAccCount: nextLinked,
+        simExpiryDate: '',
+        carrier: detectVietnameseCarrier(norm),
+        updatedAt: now,
+      });
+    }
+  }
+
+  // Cập nhật số lượng acc đang lưu theo thời gian thực
+  const result: PhoneNumberRecord[] = [];
+  for (const [norm, rec] of phoneMap.entries()) {
+    const prevLinked = prevCounts.get(norm) || 0;
+    const nextLinked = nextCounts.get(norm) || 0;
+    const delta = nextLinked - prevLinked;
+
+    let nextImported = rec.importedAccCount;
+    if (isBulkImport) {
+      // Khi đồng bộ / nhập Excel hàng loạt: lấy giá trị thực tế lớn hơn (tránh cộng dồn lặp lại)
+      if (nextLinked > 0) {
+        nextImported = Math.max(nextLinked, rec.importedAccCount ?? 0);
+      }
+    } else if (delta !== 0) {
+      const base = rec.importedAccCount !== undefined ? rec.importedAccCount : prevLinked;
+      nextImported = Math.max(nextLinked, Math.max(0, base + delta));
+    } else if (nextLinked > 0 && (nextImported === undefined || nextLinked > nextImported)) {
+      nextImported = nextLinked;
+    }
+
+    result.push({
+      ...rec,
+      importedAccCount: nextImported,
+      carrier: rec.carrier || detectVietnameseCarrier(norm),
+      updatedAt: delta !== 0 ? now : rec.updatedAt,
+    });
+  }
+
+  return result;
 }
 
 export async function savePhoneRecords(phones: PhoneNumberRecord[]): Promise<void> {
