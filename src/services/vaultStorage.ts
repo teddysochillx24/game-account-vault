@@ -50,7 +50,7 @@ export const DEFAULT_SETTINGS: VaultSettings = {
     otherPriceK: 5,
   },
   googleExcelSyncUrl: '',
-  googlePhoneExcelUrl: '',
+  googlePhoneExcelUrl: process.env.EXPO_PUBLIC_DEFAULT_PHONE_SHEET_URL || '',
 };
 
 interface LegacyV1Account {

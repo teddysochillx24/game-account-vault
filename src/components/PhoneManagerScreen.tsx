@@ -15,7 +15,7 @@ import {
   View,
 } from 'react-native';
 import {
-  exportVaultToExcel,
+  exportPhonesOnlyToExcel,
   fetchAndParseExcelFromGoogleLink,
   pickAndParseExcelFile,
 } from '../services/excelService';
@@ -70,10 +70,7 @@ export function computePhoneAccStatus(
   const linkedAccounts = accounts.filter(
     (a) => normalizePhoneDigits(a.phone) === normPhone
   );
-  const accCount =
-    linkedAccounts.length > 0
-      ? linkedAccounts.length
-      : record.importedAccCount ?? 0;
+  const accCount = Math.max(linkedAccounts.length, record.importedAccCount ?? 0);
   return {
     record,
     linkedAccounts,
@@ -110,12 +107,34 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   const [carrierInput, setCarrierInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
 
+  const defaultSheetUrl =
+    settings.googlePhoneExcelUrl ||
+    settings.googleExcelSyncUrl ||
+    process.env.EXPO_PUBLIC_DEFAULT_PHONE_SHEET_URL ||
+    '';
+
   // Modal Nhập từ Link Google / File Excel
   const [googleModalVisible, setGoogleModalVisible] = useState(false);
-  const [googleUrl, setGoogleUrl] = useState(
-    settings.googlePhoneExcelUrl || settings.googleExcelSyncUrl || ''
-  );
+  const [googleUrl, setGoogleUrl] = useState(defaultSheetUrl);
   const [busy, setBusy] = useState(false);
+
+  const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
+    const nextCount = Math.max(0, Math.min(3, item.accCount + delta));
+    const updatedDraft: PhoneNumberDraft = {
+      phone: item.record.phone,
+      importedAccCount: nextCount,
+      simExpiryDate: item.record.simExpiryDate,
+      carrier: item.record.carrier,
+      note: item.record.note,
+    };
+    await onSavePhone(updatedDraft, item.record.id);
+    setCheckedStatus({
+      ...item,
+      record: { ...item.record, importedAccCount: nextCount },
+      accCount: Math.max(item.linkedAccounts.length, nextCount),
+      isFull: Math.max(item.linkedAccounts.length, nextCount) >= MAX_ACC_PER_PHONE,
+    });
+  };
 
   const computedList = useMemo(
     () =>
@@ -250,17 +269,20 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     }
   };
 
-  const handleSyncGoogleLink = async (mode: 'merge' | 'replace') => {
-    if (!googleUrl.trim()) {
+  const handleSyncFromSpecificGoogleUrl = async (
+    targetUrl: string,
+    mode: 'merge' | 'replace'
+  ) => {
+    if (!targetUrl.trim()) {
       onToast('Vui lòng dán link Google Sheets / Drive chứa file Excel');
       return;
     }
     try {
       setBusy(true);
-      const parsed = await fetchAndParseExcelFromGoogleLink(googleUrl.trim(), 'lienquan');
+      const parsed = await fetchAndParseExcelFromGoogleLink(targetUrl.trim(), 'lienquan');
       await onUpdateSettings({
         ...settings,
-        googlePhoneExcelUrl: googleUrl.trim(),
+        googlePhoneExcelUrl: targetUrl.trim(),
       });
       await onImportExcelBundle(parsed.accounts, parsed.phones, mode);
       setGoogleModalVisible(false);
@@ -274,11 +296,15 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     }
   };
 
+  const handleSyncGoogleLink = async (mode: 'merge' | 'replace') => {
+    await handleSyncFromSpecificGoogleUrl(googleUrl, mode);
+  };
+
   const handleExportExcel = async () => {
     try {
       setBusy(true);
-      await exportVaultToExcel(accounts, phones);
-      onToast('Đã xuất file Excel (.xlsx) gồm Tài khoản & SĐT!');
+      await exportPhonesOnlyToExcel(phones, accounts);
+      onToast('Đã xuất file Excel Số điện thoại đúng mẫu Google!');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Lỗi xuất file Excel');
     } finally {
@@ -541,9 +567,21 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
             </Text>
             {phones.length === 0 && (
               <View style={styles.emptyBtnsRow}>
-                <Pressable onPress={handleImportExcelFile} style={styles.emptyPrimaryBtn}>
-                  <Text style={styles.emptyPrimaryText}>Nhập từ Excel</Text>
-                </Pressable>
+                {defaultSheetUrl !== '' ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => handleSyncFromSpecificGoogleUrl(defaultSheetUrl, 'merge')}
+                    style={styles.emptyPrimaryBtn}
+                  >
+                    <Text style={styles.emptyPrimaryText}>
+                      {busy ? 'Đang tải...' : 'Tải từ Link Google đã gắn'}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable onPress={handleImportExcelFile} style={styles.emptyPrimaryBtn}>
+                    <Text style={styles.emptyPrimaryText}>Nhập từ Excel</Text>
+                  </Pressable>
+                )}
                 <Pressable onPress={handleCollectFromVault} style={styles.emptySecondaryBtn}>
                   <Text style={styles.emptySecondaryText}>Gom SĐT từ Kho Acc</Text>
                 </Pressable>
@@ -599,6 +637,23 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                   ? `Đã đạt tối đa (${checkedStatus.accCount}/${MAX_ACC_PER_PHONE} acc)`
                   : `Đang lưu ${checkedStatus.accCount}/${MAX_ACC_PER_PHONE} acc`}
               </Text>
+
+              <View style={styles.quickAdjustRow}>
+                <Pressable
+                  onPress={() => handleQuickAdjustCount(checkedStatus, -1)}
+                  style={styles.quickAdjustBtn}
+                >
+                  <Ionicons name="remove" size={16} color="#CBD5E1" />
+                  <Text style={styles.quickAdjustText}>-1</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleQuickAdjustCount(checkedStatus, 1)}
+                  style={styles.quickAdjustBtn}
+                >
+                  <Ionicons name="add" size={16} color="#34D399" />
+                  <Text style={[styles.quickAdjustText, { color: '#34D399' }]}>+1</Text>
+                </Pressable>
+              </View>
 
               {checkedStatus.linkedAccounts.length > 0 && (
                 <View style={styles.linkedList}>
@@ -1112,7 +1167,28 @@ const styles = StyleSheet.create({
   checkRuleHint: {
     fontSize: 13,
     fontWeight: '700',
+    marginBottom: 12,
+  },
+  quickAdjustRow: {
+    flexDirection: 'row',
+    gap: 10,
     marginBottom: 14,
+  },
+  quickAdjustBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0B1120',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  quickAdjustText: {
+    color: '#CBD5E1',
+    fontSize: 13,
+    fontWeight: '800',
   },
   linkedList: {
     width: '100%',

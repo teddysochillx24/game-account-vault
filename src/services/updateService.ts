@@ -4,8 +4,8 @@ import { Platform } from 'react-native';
 import { AppVersionManifest, GameAccount } from '../types/account';
 import { performSilentAutoBackup } from './vaultStorage';
 
-export const CURRENT_APP_VERSION = '1.4.0';
-export const CURRENT_BUILD_NUMBER = 8;
+export const CURRENT_APP_VERSION = '1.4.1';
+export const CURRENT_BUILD_NUMBER = 9;
 
 // Manifest kiểm tra phiên bản trực tuyến chính thức của Kho Acc Game
 const VERSION_MANIFEST_URL =

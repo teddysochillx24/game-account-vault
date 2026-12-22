@@ -57,7 +57,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   for (const p of phones) {
     const norm = normalizePhoneDigits(p.phone);
     const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
-    const count = linked > 0 ? linked : p.importedAccCount ?? 0;
+    const count = Math.max(linked, p.importedAccCount ?? 0);
     if (count >= 3) phonesFull3++;
     else phonesUnder3++;
   }

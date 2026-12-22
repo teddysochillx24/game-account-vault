@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
-import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
+import { GAME_LABELS, GameAccount, GameSkinItem, PhoneNumberRecord } from '../types/account';
 import { getPhoneChangeStatus, normalizePhoneDigits } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { AccountSkinsModal } from './AccountSkinsModal';
@@ -23,6 +23,7 @@ import { TotpBadge } from './TotpBadge';
 interface AccountDetailModalProps {
   account: GameAccount | null;
   allAccounts?: GameAccount[];
+  phones?: PhoneNumberRecord[];
   visible: boolean;
   skinCatalog: GameSkinItem[];
   nowMs: number;
@@ -39,6 +40,7 @@ interface AccountDetailModalProps {
 export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   account,
   allAccounts = [],
+  phones = [],
   visible,
   skinCatalog,
   nowMs,
@@ -69,8 +71,11 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const phoneStoredCount = useMemo(() => {
     if (!account?.phone?.trim()) return 0;
     const norm = normalizePhoneDigits(account.phone);
-    return allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length || 1;
-  }, [account, allAccounts]);
+    const linkedCount =
+      allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length || 1;
+    const simRecord = phones.find((p) => normalizePhoneDigits(p.phone) === norm);
+    return Math.max(linkedCount, simRecord?.importedAccCount ?? 0);
+  }, [account, allAccounts, phones]);
 
   if (!account) return null;
 

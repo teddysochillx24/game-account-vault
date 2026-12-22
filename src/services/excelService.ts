@@ -31,8 +31,7 @@ function getEffectiveAccCountForPhone(
 ): number {
   const norm = normalizePhoneDigits(phone.phone);
   const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
-  if (linked > 0) return linked;
-  return phone.importedAccCount ?? 0;
+  return Math.max(linked, phone.importedAccCount ?? 0);
 }
 
 function excelSerialToDateString(serial: number, includeYear: boolean = true): string {
@@ -136,13 +135,74 @@ function buildPhoneSheetRows(
   phones: PhoneNumberRecord[],
   accounts: GameAccount[]
 ): Record<string, string | number>[] {
-  return phones.map((p) => ({
-    'Số điện thoại': p.phone,
-    'Tổng acc đang lưu': getEffectiveAccCountForPhone(p, accounts),
-    'Ngày hết hạn sim': p.simExpiryDate || '',
-    'Nhà mạng': p.carrier || detectVietnameseCarrier(p.phone),
-    'Ghi chú': p.note || '',
-  }));
+  return phones.map((p) => {
+    const row: Record<string, string | number> = {
+      'Số điện thoại': p.phone,
+      'Tổng acc đang lưu': getEffectiveAccCountForPhone(p, accounts),
+      'Ngày hết hạn': p.simExpiryDate || '',
+      'Nhà mạng': p.carrier || detectVietnameseCarrier(p.phone),
+    };
+    if (p.note) {
+      row['Ghi chú'] = p.note;
+    }
+    return row;
+  });
+}
+
+/**
+ * Xuất riêng file Excel Số điện thoại đúng 100% mẫu cột của Google Sheet người dùng
+ * (Trang tính1: Số điện thoại | Tổng acc đang lưu | Ngày hết hạn | Nhà mạng).
+ */
+export async function exportPhonesOnlyToExcel(
+  phones: PhoneNumberRecord[],
+  accounts: GameAccount[]
+): Promise<{ fileName: string; totalPhones: number }> {
+  const wb = XLSX.utils.book_new();
+  const rows =
+    phones.length > 0
+      ? buildPhoneSheetRows(phones, accounts)
+      : [
+          {
+            'Số điện thoại': '0383730635',
+            'Tổng acc đang lưu': 3,
+            'Ngày hết hạn': '12/03/2027',
+            'Nhà mạng': 'Viettel',
+          },
+        ];
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [{ wch: 15 }, { wch: 18 }, { wch: 15 }, { wch: 15 }, { wch: 24 }];
+  XLSX.utils.book_append_sheet(wb, ws, 'Trang tính1');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const fileName = `so-dien-thoai-${dateTag}.xlsx`;
+  const arrayBuffer = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  const bytes = new Uint8Array(arrayBuffer);
+
+  if (Platform.OS === 'web') {
+    const blob = new Blob([bytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    return { fileName, totalPhones: phones.length };
+  }
+
+  const tempFile = new File(Paths.cache, fileName);
+  await tempFile.write(bytes);
+  const canShare = await Sharing.isAvailableAsync();
+  if (!canShare) {
+    throw new Error('Thiết bị không hỗ trợ chia sẻ tệp Excel');
+  }
+  await Sharing.shareAsync(tempFile.uri, {
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    dialogTitle: 'Lưu hoặc cập nhật lên Google Excel Số điện thoại',
+    UTI: 'org.openxmlformats.spreadsheetml.sheet',
+  });
+  return { fileName, totalPhones: phones.length };
 }
 
 /**
@@ -219,11 +279,10 @@ export async function exportVaultToExcel(
       ? buildPhoneSheetRows(phones, accounts)
       : [
           {
-            'Số điện thoại': '0935099123',
-            'Tổng acc đang lưu': 0,
-            'Ngày hết hạn sim': '28/12/2026',
-            'Nhà mạng': 'MobiFone',
-            'Ghi chú': '',
+            'Số điện thoại': '0383730635',
+            'Tổng acc đang lưu': 3,
+            'Ngày hết hạn': '12/03/2027',
+            'Nhà mạng': 'Viettel',
           },
         ]
   );
@@ -283,18 +342,31 @@ export async function exportVaultToExcel(
   };
 }
 
-function findColumnKey(headers: string[], candidates: string[]): string | null {
+function findColumnKey(
+  headers: string[],
+  candidates: string[],
+  excludeSubstrings: string[] = []
+): string | null {
   const normHeaders = headers.map((h) => ({
     raw: h,
     norm: normalizeVietnameseText(h),
   }));
 
+  const isAllowed = (norm: string) =>
+    !excludeSubstrings.some((ex) => norm.includes(ex));
+
   for (const cand of candidates) {
-    const exact = normHeaders.find((h) => h.norm === cand);
+    const exact = normHeaders.find((h) => h.norm === cand && isAllowed(h.norm));
     if (exact) return exact.raw;
   }
   for (const cand of candidates) {
-    const partial = normHeaders.find((h) => h.norm.includes(cand));
+    const escaped = cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRegex = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`);
+    const partial = normHeaders.find(
+      (h) =>
+        isAllowed(h.norm) &&
+        (wordRegex.test(h.norm) || (cand.length >= 5 && h.norm.includes(cand)))
+    );
     if (partial) return partial.raw;
   }
   return null;
@@ -355,9 +427,13 @@ export function parseExcelWorkbookBytes(
     const headers = Object.keys(rows[0]);
     const sheetNorm = normalizeVietnameseText(sheetName);
 
-    const userKey = findColumnKey(headers, ['tai khoan', 'username', 'user', 'tk', 'acc']);
+    const userKey = findColumnKey(
+      headers,
+      ['tai khoan', 'username', 'user', 'tk', 'ten dang nhap'],
+      ['tong acc', 'so acc', 'dang luu']
+    );
     const passKey = findColumnKey(headers, ['mat khau', 'password', 'pass', 'mk']);
-    const tkMkKey = findColumnKey(headers, ['tk mk', 'tk/mk', 'tai khoan mat khau']);
+    const tkMkKey = findColumnKey(headers, ['tk/mk', 'tk mk', 'tai khoan mat khau']);
     const phoneKey = findColumnKey(headers, [
       'so dien thoai',
       'sdt',
@@ -378,17 +454,19 @@ export function parseExcelWorkbookBytes(
     const accCountKey = findColumnKey(headers, [
       'tong acc dang luu',
       'tong acc',
+      'so acc dang luu',
       'so acc',
-      'da luu',
+      'so luong acc',
       'acc dang luu',
-      'count',
+      'da luu',
     ]);
 
     const looksLikePhoneSheet =
       Boolean(phoneKey) &&
-      !userKey &&
+      !passKey &&
       !tkMkKey &&
-      (Boolean(simExpiryKey) ||
+      (!userKey ||
+        Boolean(simExpiryKey) ||
         Boolean(carrierKey) ||
         Boolean(accCountKey) ||
         sheetNorm.includes('sdt') ||

@@ -884,6 +884,7 @@ function VaultApp() {
       <AccountDetailModal
         account={selectedAccount}
         allAccounts={accounts}
+        phones={phones}
         visible={selectedAccount !== null}
         skinCatalog={skinCatalog}
         nowMs={nowMs}

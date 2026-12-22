@@ -197,23 +197,23 @@ const CARRIER_PREFIXES: { carrier: string; prefixes: string[] }[] = [
     prefixes: ['086', '096', '097', '098', '032', '033', '034', '035', '036', '037', '038', '039'],
   },
   {
-    carrier: 'VinaPhone',
+    carrier: 'Vina',
     prefixes: ['088', '091', '094', '081', '082', '083', '084', '085'],
   },
   {
-    carrier: 'MobiFone',
+    carrier: 'Mobi',
     prefixes: ['089', '090', '093', '070', '076', '077', '078', '079'],
   },
   {
-    carrier: 'Vietnamobile',
+    carrier: 'Vietnammobile',
     prefixes: ['092', '056', '058'],
   },
   {
-    carrier: 'iTel',
+    carrier: 'Itel',
     prefixes: ['087'],
   },
   {
-    carrier: 'Wintel / Reddi',
+    carrier: 'Wintel',
     prefixes: ['055'],
   },
   {
