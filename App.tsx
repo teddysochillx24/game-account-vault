@@ -35,7 +35,11 @@ import {
 } from './src/services/skinCatalogService';
 import { getCurrentGoogleUser } from './src/services/supabaseService';
 import { checkAppUpdates } from './src/services/updateService';
-import { getPhoneChangeStatus, normalizePhoneDigits } from './src/utils/phoneParser';
+import {
+  getPhoneChangeStatus,
+  normalizePhoneDigits,
+  resolvePhoneAccCount,
+} from './src/utils/phoneParser';
 import {
   exportLienQuanToExcel,
   exportVaultToExcel,
@@ -700,7 +704,7 @@ function VaultApp() {
       const clean = normalizePhoneDigits(p.phone);
       if (!clean) continue;
       const linked = linkedByPhone.get(clean) || 0;
-      map[clean] = Math.max(linked, p.importedAccCount ?? 0);
+      map[clean] = resolvePhoneAccCount(p, linked);
     }
     return map;
   }, [accounts, phones]);

@@ -15,6 +15,7 @@ import {
   normalizeChangeDate,
   normalizePhoneDigits,
   parseRichPhoneField,
+  resolvePhoneAccCount,
 } from '../utils/phoneParser';
 import { generateId } from './cryptoService';
 import { normalizeVietnameseText } from './skinCatalogService';
@@ -32,7 +33,7 @@ function getEffectiveAccCountForPhone(
 ): number {
   const norm = normalizePhoneDigits(phone.phone);
   const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
-  return Math.max(linked, phone.importedAccCount ?? 0);
+  return resolvePhoneAccCount(phone, linked);
 }
 
 function excelSerialToDateString(serial: number, includeYear: boolean = true): string {

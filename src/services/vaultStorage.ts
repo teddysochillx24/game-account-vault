@@ -168,6 +168,7 @@ export function normalizePhoneRecords(
       id: item.id || `phone_${cleanPhone}`,
       phone: cleanPhone,
       importedAccCount,
+      isManualCount: item.isManualCount ? true : undefined,
       simExpiryDate: (item.simExpiryDate || '').trim(),
       carrier,
       note: (item.note || '').trim() || undefined,
@@ -222,13 +223,13 @@ export function reconcilePhonesWithAccounts(
 
     let nextImported = rec.importedAccCount;
     if (isBulkImport) {
-      if (nextLinked > 0) {
+      if (!rec.isManualCount && nextLinked > 0) {
         nextImported = Math.max(nextLinked, rec.importedAccCount ?? 0);
       }
     } else if (delta !== 0) {
       const base = rec.importedAccCount !== undefined ? rec.importedAccCount : prevLinked;
-      nextImported = Math.max(nextLinked, Math.max(0, base + delta));
-    } else if (nextLinked > 0 && (nextImported === undefined || nextLinked > nextImported)) {
+      nextImported = Math.max(0, base + delta);
+    } else if (!rec.isManualCount && nextLinked > 0 && nextImported === undefined) {
       nextImported = nextLinked;
     }
 

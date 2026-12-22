@@ -9,7 +9,7 @@ import {
   GoogleUserProfile,
   PhoneNumberRecord,
 } from '../types/account';
-import { normalizePhoneDigits } from '../utils/phoneParser';
+import { normalizePhoneDigits, resolvePhoneAccCount } from '../utils/phoneParser';
 
 interface GameHubScreenProps {
   accounts: GameAccount[];
@@ -57,7 +57,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   for (const p of phones) {
     const norm = normalizePhoneDigits(p.phone);
     const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
-    const count = Math.max(linked, p.importedAccCount ?? 0);
+    const count = resolvePhoneAccCount(p, linked);
     if (count >= 3) phonesFull3++;
     else phonesUnder3++;
   }

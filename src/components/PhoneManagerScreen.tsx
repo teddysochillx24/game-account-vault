@@ -30,6 +30,7 @@ import {
   detectVietnameseCarrier,
   getSimExpiryStatus,
   normalizePhoneDigits,
+  resolvePhoneAccCount,
 } from '../utils/phoneParser';
 import { GarenaRecoveryModal } from './GarenaRecoveryModal';
 
@@ -71,7 +72,7 @@ export function computePhoneAccStatus(
   const linkedAccounts = accounts.filter(
     (a) => normalizePhoneDigits(a.phone) === normPhone
   );
-  const accCount = Math.max(linkedAccounts.length, record.importedAccCount ?? 0);
+  const accCount = resolvePhoneAccCount(record, linkedAccounts.length);
   return {
     record,
     linkedAccounts,
@@ -125,19 +126,19 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     const updatedDraft: PhoneNumberDraft = {
       phone: item.record.phone,
       importedAccCount: nextCount,
+      isManualCount: true,
       simExpiryDate: item.record.simExpiryDate,
       carrier: item.record.carrier,
       note: item.record.note,
     };
     await onSavePhone(updatedDraft, item.record.id);
-    const effective = Math.max(item.linkedAccounts.length, nextCount);
     setCheckedStatus({
       ...item,
-      record: { ...item.record, importedAccCount: nextCount },
-      accCount: effective,
-      isFull: effective >= MAX_ACC_PER_PHONE,
+      record: { ...item.record, importedAccCount: nextCount, isManualCount: true },
+      accCount: nextCount,
+      isFull: nextCount >= MAX_ACC_PER_PHONE,
     });
-    onToast(`Đã cập nhật ${item.record.phone}: ${effective}/3 acc`);
+    onToast(`Đã cập nhật ${item.record.phone}: ${nextCount}/3 acc`);
   };
 
   const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
@@ -224,6 +225,7 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
           accCountInput.trim() !== '' && Number.isFinite(parsedCount)
             ? parsedCount
             : undefined,
+        isManualCount: accCountInput.trim() !== '' && Number.isFinite(parsedCount),
         simExpiryDate: expiryInput.trim(),
         carrier,
         note: noteInput.trim() || undefined,

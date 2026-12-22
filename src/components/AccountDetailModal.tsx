@@ -14,7 +14,11 @@ import {
 } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
 import { GAME_LABELS, GameAccount, GameSkinItem, PhoneNumberRecord } from '../types/account';
-import { getPhoneChangeStatus, normalizePhoneDigits } from '../utils/phoneParser';
+import {
+  getPhoneChangeStatus,
+  normalizePhoneDigits,
+  resolvePhoneAccCount,
+} from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { AccountSkinsModal } from './AccountSkinsModal';
 import { SkinPickerModal } from './SkinPickerModal';
@@ -74,7 +78,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     const ownedSim = phones.find((p) => normalizePhoneDigits(p.phone) === norm);
     if (!ownedSim) return null;
     const linked = allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
-    return Math.max(linked, ownedSim.importedAccCount ?? 0);
+    return resolvePhoneAccCount(ownedSim, linked);
   }, [account, allAccounts, phones]);
 
   if (!account) return null;

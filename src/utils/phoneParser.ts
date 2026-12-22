@@ -382,3 +382,17 @@ export function formatCombinedPhoneField(
   ].filter(Boolean);
   return parts.join(' ').trim();
 }
+
+/**
+ * Lấy số lượng tài khoản đang lưu hiển thị cho 1 SIM (ưu tiên số đã xác nhận/cập nhật trên SIM,
+ * nếu chưa có mới lấy số acc đang gắn trong Kho).
+ */
+export function resolvePhoneAccCount(
+  record: { importedAccCount?: number } | undefined,
+  linkedCount: number
+): number {
+  if (record && typeof record.importedAccCount === 'number') {
+    return Math.max(0, record.importedAccCount);
+  }
+  return Math.max(0, linkedCount);
+}

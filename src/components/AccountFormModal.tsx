@@ -28,6 +28,7 @@ import {
   normalizeChangeDate,
   normalizePhoneDigits,
   parseRichPhoneField,
+  resolvePhoneAccCount,
 } from '../utils/phoneParser';
 import { parseSmartAccountText } from '../utils/smartPaste';
 import { generateTotp } from '../utils/totp';
@@ -301,7 +302,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     for (const p of phones) {
       const clean = normalizePhoneDigits(p.phone);
       const linked = map.get(clean) || 0;
-      map.set(clean, Math.max(linked, p.importedAccCount ?? 0));
+      map.set(clean, resolvePhoneAccCount(p, linked));
     }
     return map;
   }, [existingGameAccounts, phones]);

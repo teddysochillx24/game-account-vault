@@ -76,8 +76,10 @@ export interface PhoneNumberRecord {
   id: string;
   /** Số điện thoại chuẩn hóa (10 số) */
   phone: string;
-  /** Tổng số acc đang lưu được nhập từ Excel (dùng làm giá trị tham khảo nếu kho chưa có acc gán SĐT này) */
+  /** Tổng số acc đang lưu (từ Excel, Garena Recovery, hoặc chỉnh tay -1/+1) */
   importedAccCount?: number;
+  /** Đánh dấu số lượng do người dùng chỉnh tay/kiểm tra Garena (không bị ghi đè tăng ngược bởi acc cũ) */
+  isManualCount?: boolean;
   /** Ngày hết hạn SIM (DD/MM/YYYY hoặc DD/MM) */
   simExpiryDate: string;
   /** Nhà mạng (Viettel, VinaPhone, MobiFone, Vietnamobile...) */
