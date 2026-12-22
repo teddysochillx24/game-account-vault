@@ -686,17 +686,20 @@ function VaultApp() {
     });
   }, [currentGameAccounts, filterStatus, searchQuery, sortOrder, nowMs]);
 
+  // Chỉ tính số acc đang lưu cho các SĐT thuộc danh sách SIM sở hữu (không gộp số bên ngoài)
   const phoneCountsMap = useMemo(() => {
     const map: Record<string, number> = {};
+    const linkedByPhone = new Map<string, number>();
     for (const acc of accounts) {
       const clean = normalizePhoneDigits(acc.phone || '');
       if (/^0\d{9}$/.test(clean)) {
-        map[clean] = (map[clean] || 0) + 1;
+        linkedByPhone.set(clean, (linkedByPhone.get(clean) || 0) + 1);
       }
     }
     for (const p of phones) {
       const clean = normalizePhoneDigits(p.phone);
-      const linked = map[clean] || 0;
+      if (!clean) continue;
+      const linked = linkedByPhone.get(clean) || 0;
       map[clean] = Math.max(linked, p.importedAccCount ?? 0);
     }
     return map;

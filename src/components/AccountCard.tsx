@@ -32,8 +32,8 @@ export const AccountCard: React.FC<AccountCardProps> = ({
   const changeStatus = getPhoneChangeStatus(account.phoneChangeDate, nowMs);
   const normPhone = account.phone ? normalizePhoneDigits(account.phone) : '';
   const livePhoneCount =
-    normPhone && /^0\d{9}$/.test(normPhone)
-      ? phoneCountsMap?.[normPhone] ?? 1
+    normPhone && phoneCountsMap && normPhone in phoneCountsMap
+      ? phoneCountsMap[normPhone]
       : null;
   const skinSummary =
     account.game === 'lienquan' &&

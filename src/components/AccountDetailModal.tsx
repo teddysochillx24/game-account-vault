@@ -68,13 +68,13 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     );
   }, [account, skinCatalog]);
 
-  const phoneStoredCount = useMemo(() => {
+  const linkedCount = useMemo(() => {
     if (!account?.phone?.trim()) return 0;
     const norm = normalizePhoneDigits(account.phone);
-    const linkedCount =
-      allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length || 1;
-    const simRecord = phones.find((p) => normalizePhoneDigits(p.phone) === norm);
-    return Math.max(linkedCount, simRecord?.importedAccCount ?? 0);
+    const ownedSim = phones.find((p) => normalizePhoneDigits(p.phone) === norm);
+    if (!ownedSim) return null;
+    const linked = allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
+    return Math.max(linked, ownedSim.importedAccCount ?? 0);
   }, [account, allAccounts, phones]);
 
   if (!account) return null;
@@ -264,11 +264,11 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
               }
               isEmpty={!account.phone && !account.phoneHolder}
               extraAction={
-                account.phone
+                linkedCount !== null && account.phone
                   ? {
                       icon: 'analytics-outline',
-                      badgeText: String(phoneStoredCount),
-                      badgeColor: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                      badgeText: String(linkedCount),
+                      badgeColor: linkedCount >= 3 ? '#EF4444' : '#10B981',
                       onPress: () => setPhoneCheckOpen(true),
                     }
                   : undefined
@@ -536,9 +536,9 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                   height: 98,
                   borderRadius: 49,
                   borderWidth: 3,
-                  borderColor: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                  borderColor: (linkedCount ?? 0) >= 3 ? '#EF4444' : '#10B981',
                   backgroundColor:
-                    phoneStoredCount >= 3
+                    (linkedCount ?? 0) >= 3
                       ? 'rgba(239, 68, 68, 0.16)'
                       : 'rgba(16, 185, 129, 0.16)',
                   alignItems: 'center',
@@ -550,22 +550,22 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                   style={{
                     fontSize: 44,
                     fontWeight: '900',
-                    color: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                    color: (linkedCount ?? 0) >= 3 ? '#EF4444' : '#10B981',
                   }}
                 >
-                  {phoneStoredCount}
+                  {linkedCount ?? 0}
                 </Text>
               </View>
               <Text
                 style={{
                   fontSize: 12,
                   fontWeight: '700',
-                  color: phoneStoredCount >= 3 ? '#FCA5A5' : '#6EE7B7',
+                  color: (linkedCount ?? 0) >= 3 ? '#FCA5A5' : '#6EE7B7',
                 }}
               >
-                {phoneStoredCount >= 3
-                  ? `Đủ tối đa ${phoneStoredCount}/3 acc`
-                  : `Đang lưu ${phoneStoredCount}/3 acc`}
+                {(linkedCount ?? 0) >= 3
+                  ? `Đủ tối đa ${linkedCount ?? 0}/3 acc`
+                  : `Đang lưu ${linkedCount ?? 0}/3 acc`}
               </Text>
             </View>
           </Pressable>

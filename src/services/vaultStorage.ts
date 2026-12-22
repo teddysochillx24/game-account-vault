@@ -178,8 +178,9 @@ export function normalizePhoneRecords(
 }
 
 /**
- * Tự động hóa đồng bộ danh sách Số điện thoại & Tổng acc đang lưu theo thời gian thực
- * mỗi khi danh sách tài khoản trong Kho thay đổi (thêm / sửa SĐT / xóa / nhập Excel).
+ * Đối chiếu song song danh sách Số điện thoại (chủ sở hữu) và Tài khoản theo thời gian thực.
+ * QUY TẮC BẮT BUỘC: Chỉ cập nhật số acc đang lưu cho các SĐT ĐÃ CÓ trong danh sách Số điện thoại;
+ * tuyệt đối KHÔNG tự thêm số điện thoại từ acc (số khách / số bên ngoài) vào danh sách Số điện thoại.
  */
 export function reconcilePhonesWithAccounts(
   currentPhones: PhoneNumberRecord[],
@@ -212,21 +213,7 @@ export function reconcilePhonesWithAccounts(
     phoneMap.set(norm, { ...p, phone: norm });
   }
 
-  // Tự động thêm các SĐT 10 số mới phát sinh từ tài khoản vào danh sách SIM
-  for (const [norm, nextLinked] of nextCounts.entries()) {
-    if (!phoneMap.has(norm)) {
-      phoneMap.set(norm, {
-        id: `phone_${norm}`,
-        phone: norm,
-        importedAccCount: nextLinked,
-        simExpiryDate: '',
-        carrier: detectVietnameseCarrier(norm),
-        updatedAt: now,
-      });
-    }
-  }
-
-  // Cập nhật số lượng acc đang lưu theo thời gian thực
+  // Chỉ đối chiếu & cập nhật cho các số thuộc danh sách SIM hiện có (không thêm số bên ngoài từ acc)
   const result: PhoneNumberRecord[] = [];
   for (const [norm, rec] of phoneMap.entries()) {
     const prevLinked = prevCounts.get(norm) || 0;
@@ -235,7 +222,6 @@ export function reconcilePhonesWithAccounts(
 
     let nextImported = rec.importedAccCount;
     if (isBulkImport) {
-      // Khi đồng bộ / nhập Excel hàng loạt: lấy giá trị thực tế lớn hơn (tránh cộng dồn lặp lại)
       if (nextLinked > 0) {
         nextImported = Math.max(nextLinked, rec.importedAccCount ?? 0);
       }

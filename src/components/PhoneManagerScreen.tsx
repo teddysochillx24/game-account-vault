@@ -225,30 +225,6 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     setFormVisible(false);
   };
 
-  const handleCollectFromVault = async () => {
-    const existingSet = new Set(phones.map((p) => normalizePhoneDigits(p.phone)));
-    const newRecords: PhoneNumberRecord[] = [];
-    const now = Date.now();
-    for (const acc of accounts) {
-      const clean = normalizePhoneDigits(acc.phone || '');
-      if (!/^0\d{9}$/.test(clean) || existingSet.has(clean)) continue;
-      existingSet.add(clean);
-      newRecords.push({
-        id: `phone_${clean}`,
-        phone: clean,
-        simExpiryDate: '',
-        carrier: detectVietnameseCarrier(clean),
-        updatedAt: now,
-      });
-    }
-    if (newRecords.length === 0) {
-      onToast('Toàn bộ SĐT trong Kho Acc đã có trong danh sách SIM');
-      return;
-    }
-    await onImportExcelBundle([], newRecords, 'merge');
-    onToast(`Đã gom thêm ${newRecords.length} SĐT từ Kho Acc!`);
-  };
-
   const handleImportExcelFile = async () => {
     try {
       setBusy(true);
@@ -562,12 +538,12 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                 : 'Không tìm thấy số điện thoại phù hợp'}
             </Text>
             <Text style={styles.emptyDesc}>
-              Nhập từ file Excel (.xlsx), dán link Google Sheets/Drive, hoặc bấm gom tự động
-              các SĐT đang có sẵn trong Kho Acc.
+              Nhập từ file Excel (.xlsx) hoặc dán link Google Sheets/Drive chứa danh sách SIM của
+              bạn. Các số điện thoại bên ngoài trên tài khoản sẽ KHÔNG bị tự thêm vào đây.
             </Text>
             {phones.length === 0 && (
               <View style={styles.emptyBtnsRow}>
-                {defaultSheetUrl !== '' ? (
+                {defaultSheetUrl !== '' && (
                   <Pressable
                     disabled={busy}
                     onPress={() => handleSyncFromSpecificGoogleUrl(defaultSheetUrl, 'merge')}
@@ -577,13 +553,9 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                       {busy ? 'Đang tải...' : 'Tải từ Link Google đã gắn'}
                     </Text>
                   </Pressable>
-                ) : (
-                  <Pressable onPress={handleImportExcelFile} style={styles.emptyPrimaryBtn}>
-                    <Text style={styles.emptyPrimaryText}>Nhập từ Excel</Text>
-                  </Pressable>
                 )}
-                <Pressable onPress={handleCollectFromVault} style={styles.emptySecondaryBtn}>
-                  <Text style={styles.emptySecondaryText}>Gom SĐT từ Kho Acc</Text>
+                <Pressable onPress={handleImportExcelFile} style={styles.emptySecondaryBtn}>
+                  <Text style={styles.emptySecondaryText}>Nhập từ Excel</Text>
                 </Pressable>
               </View>
             )}
