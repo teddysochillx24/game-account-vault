@@ -7,10 +7,13 @@ import {
   GameAccount,
   GameType,
   GoogleUserProfile,
+  PhoneNumberRecord,
 } from '../types/account';
+import { normalizePhoneDigits } from '../utils/phoneParser';
 
 interface GameHubScreenProps {
   accounts: GameAccount[];
+  phones: PhoneNumberRecord[];
   googleUser: GoogleUserProfile | null;
   hasUpdate: boolean;
   updateManifest: AppVersionManifest | null;
@@ -18,6 +21,7 @@ interface GameHubScreenProps {
   onSelectGame: (game: GameType) => void;
   onQuickAddGame: (game: GameType) => void;
   onOpenSkinChecker: () => void;
+  onOpenPhoneManager: () => void;
   onOpenSettings: () => void;
   onOpenGoogle: () => void;
   onOpenUpdate: () => void;
@@ -26,6 +30,7 @@ interface GameHubScreenProps {
 
 export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   accounts,
+  phones,
   googleUser,
   hasUpdate,
   updateManifest,
@@ -33,6 +38,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   onSelectGame,
   onQuickAddGame,
   onOpenSkinChecker,
+  onOpenPhoneManager,
   onOpenSettings,
   onOpenGoogle,
   onOpenUpdate,
@@ -45,6 +51,16 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   const ffAccounts = accounts.filter((a) => a.game === 'freefire');
   const ffAvailable = ffAccounts.filter((a) => !a.isSold).length;
   const ffSold = ffAccounts.length - ffAvailable;
+
+  let phonesUnder3 = 0;
+  let phonesFull3 = 0;
+  for (const p of phones) {
+    const norm = normalizePhoneDigits(p.phone);
+    const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
+    const count = linked > 0 ? linked : p.importedAccCount ?? 0;
+    if (count >= 3) phonesFull3++;
+    else phonesUnder3++;
+  }
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -200,6 +216,31 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
             <Ionicons name="add-circle-outline" size={17} color="#0B1120" />
             <Text style={styles.quickAddText}>Nhập Acc Free Fire</Text>
           </Pressable>
+        </View>
+      </Pressable>
+
+      {/* THẺ CHUYÊN BIỆT: QUẢN LÝ SỐ ĐIỆN THOẠI (SIM & ĐẾM TỐI ĐA 3 ACC) */}
+      <Pressable
+        onPress={onOpenPhoneManager}
+        style={({ pressed }) => [
+          styles.phoneHubCard,
+          pressed && { opacity: 0.9 },
+        ]}
+      >
+        <View style={styles.phoneHubIconWrap}>
+          <Ionicons name="call" size={22} color="#10B981" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.phoneHubTag}>QUẢN LÝ SIM & EXCEL GOOGLE</Text>
+          <Text style={styles.checkerTitle}>Số Điện Thoại ({phones.length})</Text>
+          <Text style={styles.checkerSub}>
+            Còn chỗ (&lt;3): <Text style={{ color: '#10B981', fontWeight: '800' }}>{phonesUnder3}</Text> • Đủ 3 acc:{' '}
+            <Text style={{ color: '#EF4444', fontWeight: '800' }}>{phonesFull3}</Text> • Nhập/Xuất Excel
+          </Text>
+        </View>
+        <View style={[styles.checkerGoPill, { backgroundColor: '#10B981' }]}>
+          <Text style={styles.checkerGoText}>Mở</Text>
+          <Ionicons name="arrow-forward" size={14} color="#0B1120" />
         </View>
       </Pressable>
 
@@ -462,5 +503,31 @@ const styles = StyleSheet.create({
     color: '#0B1120',
     fontSize: 12,
     fontWeight: '800',
+  },
+  phoneHubCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#131C31',
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+  },
+  phoneHubIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  phoneHubTag: {
+    color: '#10B981',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 2,
   },
 });

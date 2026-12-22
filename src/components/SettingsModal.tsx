@@ -28,7 +28,11 @@ import {
 } from '../services/supabaseService';
 import { CURRENT_APP_VERSION } from '../services/updateService';
 import {
-  exportEncryptedBackup,
+  exportVaultToExcel,
+  fetchAndParseExcelFromGoogleLink,
+  pickAndParseExcelFile,
+} from '../services/excelService';
+import {
   loadAutoSnapshotList,
   parseBackupAccounts,
   pickBackupFileContent,
@@ -39,6 +43,7 @@ import {
   AutoSnapshotMeta,
   GameAccount,
   GoogleUserProfile,
+  PhoneNumberRecord,
   VaultSettings,
 } from '../types/account';
 
@@ -89,11 +94,17 @@ const APP_ICON_OPTIONS: {
 interface SettingsModalProps {
   visible: boolean;
   accounts: GameAccount[];
+  phones: PhoneNumberRecord[];
   settings: VaultSettings;
   googleUser: GoogleUserProfile | null;
   onClose: () => void;
   onUpdateSettings: (next: VaultSettings) => Promise<void>;
   onImportAccounts: (imported: GameAccount[], mode: 'merge' | 'replace') => Promise<void>;
+  onImportExcelBundle: (
+    importedAccounts: GameAccount[],
+    importedPhones: PhoneNumberRecord[],
+    mode: 'merge' | 'replace'
+  ) => Promise<void>;
   onOpenGoogleLogin: () => void;
   onSignedOutGoogle: () => void;
   onCheckUpdate: () => Promise<void>;
@@ -103,11 +114,13 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   visible,
   accounts,
+  phones,
   settings,
   googleUser,
   onClose,
   onUpdateSettings,
   onImportAccounts,
+  onImportExcelBundle,
   onOpenGoogleLogin,
   onSignedOutGoogle,
   onCheckUpdate,
@@ -116,8 +129,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newPin, setNewPin] = useState('');
   const [showPinSetup, setShowPinSetup] = useState(false);
 
-  const [backupPassword, setBackupPassword] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [googleExcelUrl, setGoogleExcelUrl] = useState(settings.googleExcelSyncUrl || '');
+  const [excelImporting, setExcelImporting] = useState(false);
+  const [pendingExcelImport, setPendingExcelImport] = useState<{
+    sourceName: string;
+    accounts: GameAccount[];
+    phones: PhoneNumberRecord[];
+  } | null>(null);
 
   const [pendingRestore, setPendingRestore] = useState<{
     name: string;
@@ -136,6 +155,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!visible) return;
     setStatusMessage('');
+    setGoogleExcelUrl(settings.googleExcelSyncUrl || '');
+    setPendingExcelImport(null);
     (async () => {
       const snaps = await loadAutoSnapshotList();
       setAutoSnapshots(snaps);
@@ -270,26 +291,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleExport = async () => {
-    if (accounts.length === 0) {
-      setStatusMessage('Kho hiện chưa có tài khoản nào để sao lưu.');
-      return;
-    }
-    if (backupPassword.trim().length < 4) {
-      setStatusMessage('Hãy đặt mật khẩu bảo vệ file sao lưu (tối thiểu 4 ký tự).');
+  const handleExportExcel = async () => {
+    if (accounts.length === 0 && phones.length === 0) {
+      setStatusMessage('Kho hiện chưa có tài khoản hoặc SĐT nào để xuất Excel.');
       return;
     }
 
     try {
       setExporting(true);
       setStatusMessage('');
-      await exportEncryptedBackup(accounts, backupPassword.trim());
-      setBackupPassword('');
-      onToast('Đã xuất file sao lưu mã hóa AES-256');
+      await exportVaultToExcel(accounts, phones);
+      onToast(`Đã xuất file Excel (${accounts.length} acc, ${phones.length} SĐT)`);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Lỗi xuất file sao lưu');
+      setStatusMessage(err instanceof Error ? err.message : 'Lỗi xuất file Excel');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handlePickExcelFile = async () => {
+    try {
+      setExcelImporting(true);
+      setStatusMessage('');
+      const parsed = await pickAndParseExcelFile('lienquan');
+      if (!parsed) return;
+      setPendingExcelImport({
+        sourceName: parsed.sourceName,
+        accounts: parsed.accounts,
+        phones: parsed.phones,
+      });
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Không đọc được file Excel');
+    } finally {
+      setExcelImporting(false);
+    }
+  };
+
+  const handleFetchGoogleExcel = async () => {
+    if (!googleExcelUrl.trim()) {
+      setStatusMessage('Vui lòng dán link Google Sheets hoặc Google Drive chứa file Excel.');
+      return;
+    }
+    try {
+      setExcelImporting(true);
+      setStatusMessage('');
+      const parsed = await fetchAndParseExcelFromGoogleLink(googleExcelUrl.trim(), 'lienquan');
+      await onUpdateSettings({
+        ...settings,
+        googleExcelSyncUrl: googleExcelUrl.trim(),
+      });
+      setPendingExcelImport({
+        sourceName: `Link Google (${parsed.sheetsRead.join(', ')})`,
+        accounts: parsed.accounts,
+        phones: parsed.phones,
+      });
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Không tải được file từ link Google');
+    } finally {
+      setExcelImporting(false);
+    }
+  };
+
+  const handleApplyPendingExcel = async (mode: 'merge' | 'replace') => {
+    if (!pendingExcelImport) return;
+    try {
+      setRestoring(true);
+      setStatusMessage('');
+      await onImportExcelBundle(
+        pendingExcelImport.accounts,
+        pendingExcelImport.phones,
+        mode
+      );
+      onToast(
+        `Đã nhập ${pendingExcelImport.accounts.length} acc & ${pendingExcelImport.phones.length} SĐT!`
+      );
+      setPendingExcelImport(null);
+      onClose();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Nhập Excel thất bại');
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -593,8 +674,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Pressable
                         onPress={async () => {
                           const restored = await restoreFromAutoSnapshot(snap);
-                          await onImportAccounts(restored, 'merge');
-                          onToast(`Đã khôi phục ${restored.length} acc từ bản tự động`);
+                          await onImportExcelBundle(restored.accounts, restored.phones, 'merge');
+                          onToast(`Đã khôi phục ${restored.accounts.length} acc từ bản tự động`);
                         }}
                         style={styles.outlineBtn}
                       >
@@ -607,24 +688,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {/* 6. SAO LƯU THỦ CÔNG RA TỆP / ICLOUD */}
-          <Text style={styles.sectionTitle}>XUẤT / NHẬP FILE SAO LƯU (.GVAULT)</Text>
+          {/* 6. XUẤT / NHẬP FILE EXCEL (.XLSX) & LINK GOOGLE */}
+          <Text style={styles.sectionTitle}>XUẤT / NHẬP EXCEL (.XLSX) & LINK GOOGLE</Text>
           <View style={styles.card}>
-            <TextInput
-              style={styles.input}
-              placeholder="Đặt mật khẩu khóa file sao lưu (ít nhất 4 ký tự)"
-              placeholderTextColor="#475569"
-              secureTextEntry
-              value={backupPassword}
-              onChangeText={setBackupPassword}
-            />
+            <Text style={[styles.helperText, { marginBottom: 12 }]}>
+              Xuất file Excel gồm đủ 3 sheet (<Text style={{ color: '#F59E0B', fontWeight: '700' }}>LienQuan</Text>,{' '}
+              <Text style={{ color: '#F97316', fontWeight: '700' }}>FreeFire</Text>,{' '}
+              <Text style={{ color: '#10B981', fontWeight: '700' }}>SoDienThoai</Text>) để lưu lâu dài trên Google Drive / Google Sheets.
+            </Text>
 
             <Pressable
               disabled={exporting}
-              onPress={handleExport}
+              onPress={handleExportExcel}
               style={({ pressed }) => [
                 styles.primaryBtn,
-                { marginBottom: 12 },
+                { marginBottom: 12, backgroundColor: '#10B981' },
                 pressed && { opacity: 0.85 },
               ]}
             >
@@ -634,22 +712,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <>
                   <Ionicons name="share-outline" size={18} color="#0B1120" />
                   <Text style={styles.primaryBtnText}>
-                    Xuất file Sao lưu ra Tệp / iCloud ({accounts.length} acc)
+                    Xuất file Excel (.xlsx) • {accounts.length} acc & {phones.length} SĐT
                   </Text>
                 </>
               )}
             </Pressable>
 
             <Pressable
-              onPress={handlePickRestoreFile}
+              disabled={excelImporting}
+              onPress={handlePickExcelFile}
               style={({ pressed }) => [
                 styles.secondaryBtn,
+                { marginBottom: 14 },
                 pressed && { opacity: 0.8 },
               ]}
             >
-              <Ionicons name="folder-open-outline" size={18} color="#E2E8F0" />
+              <Ionicons name="folder-open-outline" size={18} color="#34D399" />
               <Text style={styles.secondaryBtnText}>
-                Khôi phục từ file sao lưu (.gvault.json)
+                Nhập từ file Excel trên máy (.xlsx / .csv)
+              </Text>
+            </Pressable>
+
+            <View style={styles.divider} />
+
+            <Text style={[styles.settingLabel, { fontSize: 14, marginBottom: 4 }]}>
+              Nhập trực tiếp từ Link Google Sheets / Drive
+            </Text>
+            <Text style={[styles.helperText, { fontSize: 12, marginBottom: 10 }]}>
+              Dán link Google chia sẻ chế độ &quot;Bất kỳ ai có đường liên kết&quot; để đồng bộ
+              Tài khoản & Số điện thoại:
+            </Text>
+
+            <TextInput
+              style={styles.input}
+              placeholder="https://docs.google.com/spreadsheets/d/..."
+              placeholderTextColor="#475569"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              value={googleExcelUrl}
+              onChangeText={setGoogleExcelUrl}
+            />
+
+            <Pressable
+              disabled={excelImporting}
+              onPress={handleFetchGoogleExcel}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              {excelImporting ? (
+                <ActivityIndicator color="#0B1120" size="small" />
+              ) : (
+                <>
+                  <Ionicons name="cloud-download-outline" size={17} color="#0B1120" />
+                  <Text style={styles.primaryBtnText}>Tải dữ liệu từ Link Google</Text>
+                </>
+              )}
+            </Pressable>
+
+            {pendingExcelImport && (
+              <View style={styles.restoreBox}>
+                <Text style={styles.restoreFileName}>
+                  Đã đọc: {pendingExcelImport.sourceName}
+                </Text>
+                <Text style={[styles.helperText, { fontSize: 12, marginBottom: 10 }]}>
+                  Tìm thấy <Text style={{ color: '#38BDF8', fontWeight: '800' }}>{pendingExcelImport.accounts.length}</Text> tài khoản và{' '}
+                  <Text style={{ color: '#10B981', fontWeight: '800' }}>{pendingExcelImport.phones.length}</Text> số điện thoại. Chọn cách nhập:
+                </Text>
+
+                <View style={styles.restoreBtnsRow}>
+                  <Pressable
+                    disabled={restoring}
+                    onPress={() => handleApplyPendingExcel('merge')}
+                    style={[styles.primaryBtn, { flex: 1 }]}
+                  >
+                    <Text style={styles.primaryBtnText}>Gộp thêm (an toàn)</Text>
+                  </Pressable>
+
+                  <Pressable
+                    disabled={restoring}
+                    onPress={() => handleApplyPendingExcel('replace')}
+                    style={[styles.replaceBtn, { flex: 1 }]}
+                  >
+                    <Text style={styles.replaceBtnText}>Ghi đè kho</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
+
+            <Pressable
+              onPress={handlePickRestoreFile}
+              style={{ marginTop: 14, alignItems: 'center' }}
+            >
+              <Text style={{ color: '#64748B', fontSize: 12, fontWeight: '600' }}>
+                Hoặc mở file sao lưu .gvault.json cũ...
               </Text>
             </Pressable>
 

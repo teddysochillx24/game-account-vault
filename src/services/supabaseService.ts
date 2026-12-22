@@ -3,7 +3,12 @@ import * as Linking from 'expo-linking';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
-import { GameAccount, GoogleUserProfile, VaultPayload } from '../types/account';
+import {
+  GameAccount,
+  GoogleUserProfile,
+  PhoneNumberRecord,
+  VaultPayload,
+} from '../types/account';
 import { decryptBackupWithPassword, encryptBackupWithPassword } from './cryptoService';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -250,7 +255,8 @@ function deriveCloudKeySecret(userId: string): string {
  */
 export async function syncVaultToGoogleCloud(
   accounts: GameAccount[],
-  appVersion: string = '1.1.0'
+  appVersion: string = '1.4.0',
+  phones?: PhoneNumberRecord[]
 ): Promise<boolean> {
   const supabase = await getSupabaseClient();
   if (!supabase) return false;
@@ -262,6 +268,7 @@ export async function syncVaultToGoogleCloud(
   const payload: VaultPayload = {
     version: 2,
     accounts,
+    phones,
     updatedAt: Date.now(),
   };
 
@@ -294,6 +301,7 @@ export async function syncVaultToGoogleCloud(
  */
 export async function pullVaultFromGoogleCloud(): Promise<{
   accounts: GameAccount[];
+  phones: PhoneNumberRecord[];
   updatedAt: string;
 } | null> {
   const supabase = await getSupabaseClient();
@@ -323,6 +331,7 @@ export async function pullVaultFromGoogleCloud(): Promise<{
   const parsed = JSON.parse(decryptedJson) as VaultPayload;
   return {
     accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+    phones: Array.isArray(parsed.phones) ? parsed.phones : [],
     updatedAt: data.updated_at,
   };
 }

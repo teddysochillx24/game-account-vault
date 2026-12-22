@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
 import { AccountDraft, GAME_LABELS, GameAccount, GameSkinItem, GameType } from '../types/account';
+import { parseBatchAccountsText } from '../utils/batchAccountParser';
 import {
   getPhoneChangeStatus,
   normalizeChangeDate,
@@ -29,11 +30,13 @@ interface AccountFormModalProps {
   activeGame: GameType;
   existingGameAccounts: GameAccount[];
   editingAccount: GameAccount | null;
+  initialBatchMode?: boolean;
   prefillSkinDraft?: { ownedSkinIds: string[]; reportedTotalSkins?: number } | null;
   skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
   onSave: (draft: AccountDraft, existingId?: string) => void;
+  onSaveBatch: (drafts: AccountDraft[]) => void;
   onRefreshSkinCatalog: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -43,14 +46,21 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   activeGame,
   existingGameAccounts,
   editingAccount,
+  initialBatchMode = false,
   prefillSkinDraft,
   skinCatalog,
   nowMs,
   onClose,
   onSave,
+  onSaveBatch,
   onRefreshSkinCatalog,
   onToast,
 }) => {
+  const [entryMode, setEntryMode] = useState<'single' | 'batch'>('single');
+  const [batchRawText, setBatchRawText] = useState('');
+  const [autoResolveSttConflict, setAutoResolveSttConflict] = useState(true);
+  const [skipDuplicateUsername, setSkipDuplicateUsername] = useState(false);
+
   const [game, setGame] = useState<GameType>(activeGame);
   const [sttText, setSttText] = useState('');
   const [username, setUsername] = useState('');
@@ -79,6 +89,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
 
   useEffect(() => {
     if (editingAccount) {
+      setEntryMode('single');
       setGame(editingAccount.game);
       setSttText(String(editingAccount.stt));
       setUsername(editingAccount.username);
@@ -93,6 +104,10 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       );
       setIsSold(editingAccount.isSold);
     } else {
+      setEntryMode(initialBatchMode ? 'batch' : 'single');
+      setBatchRawText('');
+      setAutoResolveSttConflict(true);
+      setSkipDuplicateUsername(false);
       setGame(activeGame);
       setSttText('');
       setUsername('');
@@ -110,7 +125,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     setShowSmartBox(false);
     setSmartRawText('');
     setErrorMsg('');
-  }, [editingAccount, prefillSkinDraft, activeGame, visible]);
+  }, [editingAccount, initialBatchMode, prefillSkinDraft, activeGame, visible]);
 
   // Kiểm tra trùng STT trong cùng 1 game để cảnh báo sớm tránh tìm nhầm
   const parsedSttNum = parseInt(sttText.trim(), 10);
@@ -179,7 +194,34 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
     }
   };
 
+  const parsedBatchItems = useMemo(() => {
+    if (entryMode !== 'batch' || !batchRawText.trim()) return [];
+    return parseBatchAccountsText(batchRawText, game, existingGameAccounts);
+  }, [entryMode, batchRawText, game, existingGameAccounts]);
+
+  const finalBatchDrafts = useMemo(() => {
+    return parsedBatchItems
+      .filter((item) => !(skipDuplicateUsername && item.hasUsernameConflict))
+      .map((item) => ({
+        ...item.draft,
+        stt: autoResolveSttConflict ? item.resolvedStt : item.originalStt,
+      }));
+  }, [parsedBatchItems, autoResolveSttConflict, skipDuplicateUsername]);
+
+  const handleBatchSubmit = () => {
+    if (finalBatchDrafts.length === 0) {
+      setErrorMsg('Chưa nhận diện được tài khoản hợp lệ nào. Hãy dán danh sách theo mẫu 5 dòng!');
+      return;
+    }
+    onSaveBatch(finalBatchDrafts);
+    onClose();
+  };
+
   const handleSubmit = () => {
+    if (!editingAccount && entryMode === 'batch') {
+      handleBatchSubmit();
+      return;
+    }
     const cleanStt = sttText.trim().replace(/[^\d]/g, '');
     const sttNumber = parseInt(cleanStt, 10);
     if (!cleanStt || !Number.isFinite(sttNumber) || sttNumber < 0) {
@@ -262,10 +304,18 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             <Text style={styles.cancelText}>Hủy</Text>
           </Pressable>
           <Text style={styles.headerTitle}>
-            {editingAccount ? `Sửa Acc #${editingAccount.stt}` : `Nhập Acc ${gameTheme.short}`}
+            {editingAccount
+              ? `Sửa Acc #${editingAccount.stt}`
+              : entryMode === 'batch'
+                ? `Nhập nhiều Acc ${gameTheme.short}`
+                : `Nhập Acc ${gameTheme.short}`}
           </Text>
           <Pressable onPress={handleSubmit} style={styles.headerSide}>
-            <Text style={styles.saveText}>Lưu</Text>
+            <Text style={styles.saveText}>
+              {entryMode === 'batch' && !editingAccount
+                ? `Lưu (${finalBatchDrafts.length})`
+                : 'Lưu'}
+            </Text>
           </Pressable>
         </View>
 
@@ -273,6 +323,54 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Chế độ Nhập 1 Acc / Nhập nhiều Acc hàng loạt */}
+          {!editingAccount && (
+            <View style={styles.modeSwitchWrap}>
+              <Pressable
+                onPress={() => {
+                  setEntryMode('single');
+                  setErrorMsg('');
+                }}
+                style={[styles.modeTab, entryMode === 'single' && styles.modeTabActive]}
+              >
+                <Ionicons
+                  name="person-add-outline"
+                  size={15}
+                  color={entryMode === 'single' ? '#38BDF8' : '#64748B'}
+                />
+                <Text
+                  style={[
+                    styles.modeTabText,
+                    entryMode === 'single' && styles.modeTabTextActive,
+                  ]}
+                >
+                  Nhập 1 Acc
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setEntryMode('batch');
+                  setErrorMsg('');
+                }}
+                style={[styles.modeTab, entryMode === 'batch' && styles.modeTabActive]}
+              >
+                <Ionicons
+                  name="layers-outline"
+                  size={15}
+                  color={entryMode === 'batch' ? '#F59E0B' : '#64748B'}
+                />
+                <Text
+                  style={[
+                    styles.modeTabText,
+                    entryMode === 'batch' && { color: '#FDE68A', fontWeight: '800' },
+                  ]}
+                >
+                  Nhập nhiều Acc
+                </Text>
+              </Pressable>
+            </View>
+          )}
           {/* Nhãn Kho Game đang nhập (hoặc cho phép chuyển nhanh nếu bấm nhầm kho) */}
           <View style={styles.gameSwitchBar}>
             {(['lienquan', 'freefire'] as GameType[]).map((g) => {
@@ -308,6 +406,168 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             })}
           </View>
 
+          {/* CHẾ ĐỘ NHẬP NHIỀU TÀI KHOẢN CÙNG LÚC (THEO MẪU 5 DÒNG) */}
+          {!editingAccount && entryMode === 'batch' ? (
+            <View>
+              <View style={styles.batchGuideCard}>
+                <View style={styles.batchGuideTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.batchGuideTitle}>
+                      Định dạng mẫu (lặp lại mỗi acc 5 dòng)
+                    </Text>
+                    <Text style={styles.batchGuideExample}>
+                      1{'\n'}tk/mk{'\n'}sdt (hoặc sdt 28/12){'\n'}mail{'\n'}authen
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    onPress={async () => {
+                      const clip = await Clipboard.getStringAsync();
+                      if (!clip.trim()) {
+                        onToast('Clipboard đang trống');
+                        return;
+                      }
+                      setBatchRawText(clip);
+                      setErrorMsg('');
+                      onToast('Đã dán danh sách vào khung nhập hàng loạt');
+                    }}
+                    style={styles.batchClipBtn}
+                  >
+                    <Ionicons name="clipboard-outline" size={16} color="#0B1120" />
+                    <Text style={styles.batchClipText}>Dán Clipboard</Text>
+                  </Pressable>
+                </View>
+
+                <TextInput
+                  style={styles.batchTextarea}
+                  multiline
+                  placeholder={
+                    '1\ntaikhoan1/matkhau1\n0935099123 28/12\nmail1@gmail.com\nJBSWY3DPEHPK3PXP\n2\ntaikhoan2/matkhau2\n0912345678\nmail2@gmail.com\n-'
+                  }
+                  placeholderTextColor="#475569"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={batchRawText}
+                  onChangeText={(t) => {
+                    setBatchRawText(t);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                />
+
+                <View style={styles.batchSwitchRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.batchSwitchLabel}>
+                      Tự đánh lại STT nếu trùng (chống xung đột)
+                    </Text>
+                    <Text style={styles.batchSwitchSub}>
+                      Tự đổi sang STT trống tiếp theo nếu trùng với kho hoặc trong danh sách
+                    </Text>
+                  </View>
+                  <Switch
+                    value={autoResolveSttConflict}
+                    onValueChange={setAutoResolveSttConflict}
+                    trackColor={{ false: '#1E293B', true: '#10B981' }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+
+                <View style={[styles.batchSwitchRow, { marginTop: 8 }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.batchSwitchLabel}>Bỏ qua tài khoản đã có</Text>
+                    <Text style={styles.batchSwitchSub}>
+                      Không nhập lại các username đã tồn tại trong {gameTheme.short}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={skipDuplicateUsername}
+                    onValueChange={setSkipDuplicateUsername}
+                    trackColor={{ false: '#1E293B', true: '#F59E0B' }}
+                    thumbColor="#FFFFFF"
+                  />
+                </View>
+              </View>
+
+              {errorMsg !== '' && (
+                <View style={styles.errorBanner}>
+                  <Ionicons name="alert-circle" size={17} color="#EF4444" />
+                  <Text style={styles.errorText}>{errorMsg}</Text>
+                </View>
+              )}
+
+              {/* Danh sách xem trước từng acc đã bóc tách */}
+              {parsedBatchItems.length > 0 && (
+                <View style={styles.batchPreviewSection}>
+                  <Text style={styles.batchPreviewHeader}>
+                    Xem trước: {finalBatchDrafts.length}/{parsedBatchItems.length} acc sẵn sàng
+                    lưu
+                  </Text>
+
+                  {parsedBatchItems.map((item) => {
+                    const skipped = skipDuplicateUsername && item.hasUsernameConflict;
+                    const displayStt = autoResolveSttConflict
+                      ? item.resolvedStt
+                      : item.originalStt;
+                    return (
+                      <View
+                        key={`${item.index}_${item.draft.username}`}
+                        style={[
+                          styles.batchItemCard,
+                          skipped && { opacity: 0.45 },
+                        ]}
+                      >
+                        <View style={styles.batchItemTop}>
+                          <Text style={styles.batchItemStt}>
+                            #{displayStt}
+                            {autoResolveSttConflict &&
+                            item.hasSttConflict &&
+                            item.resolvedStt !== item.originalStt
+                              ? ` (đổi từ #${item.originalStt})`
+                              : ''}
+                          </Text>
+
+                          {item.hasUsernameConflict && (
+                            <Text style={styles.batchDupTag}>
+                              {skipped ? 'Bỏ qua (trùng TK)' : 'Trùng TK'}
+                            </Text>
+                          )}
+                          {item.warning && (
+                            <Text style={styles.batchWarnTag}>{item.warning}</Text>
+                          )}
+                        </View>
+
+                        <Text style={styles.batchItemMain} numberOfLines={1}>
+                          {item.draft.username} / {item.draft.password}
+                        </Text>
+                        <Text style={styles.batchItemMeta} numberOfLines={1}>
+                          SĐT: {item.draft.phone || '—'}
+                          {item.draft.phoneChangeDate
+                            ? ` (${item.draft.phoneChangeDate})`
+                            : ''}{' '}
+                          • Mail: {item.draft.email || '—'} • 2FA:{' '}
+                          {item.draft.authenticatorSecret ? 'Có' : 'Không'}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              <Pressable
+                onPress={handleBatchSubmit}
+                style={({ pressed }) => [
+                  styles.bottomSaveBtn,
+                  { backgroundColor: '#10B981' },
+                  pressed && { opacity: 0.85 },
+                ]}
+              >
+                <Ionicons name="checkmark-done" size={20} color="#0B1120" />
+                <Text style={styles.bottomSaveText}>
+                  Lưu {finalBatchDrafts.length} tài khoản vào {gameTheme.short}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
           {/* Thanh Dán thông minh (Smart Paste) */}
           {!editingAccount && (
             <View style={styles.smartPasteCard}>
@@ -618,6 +878,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
                 : `Lưu vào kho ${gameTheme.name}`}
             </Text>
           </Pressable>
+            </>
+          )}
         </ScrollView>
 
         <SkinPickerModal
@@ -1008,5 +1270,162 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     fontSize: 13,
+  },
+  modeSwitchWrap: {
+    flexDirection: 'row',
+    backgroundColor: '#131C31',
+    borderRadius: 12,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    marginBottom: 14,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 9,
+  },
+  modeTabActive: {
+    backgroundColor: '#1E293B',
+  },
+  modeTabText: {
+    color: '#64748B',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  modeTabTextActive: {
+    color: '#F8FAFC',
+    fontWeight: '800',
+  },
+  batchGuideCard: {
+    backgroundColor: '#131C31',
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+    padding: 13,
+    marginBottom: 14,
+  },
+  batchGuideTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginBottom: 10,
+  },
+  batchGuideTitle: {
+    color: '#F8FAFC',
+    fontSize: 13,
+    fontWeight: '800',
+    marginBottom: 4,
+  },
+  batchGuideExample: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    backgroundColor: '#0B1120',
+    padding: 8,
+    borderRadius: 8,
+    lineHeight: 15,
+  },
+  batchClipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#38BDF8',
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  batchClipText: {
+    color: '#0B1120',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  batchTextarea: {
+    backgroundColor: '#0B1120',
+    color: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 12,
+    minHeight: 175,
+    textAlignVertical: 'top',
+    fontSize: 13,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    marginBottom: 12,
+  },
+  batchSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#1E293B',
+  },
+  batchSwitchLabel: {
+    color: '#F8FAFC',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  batchSwitchSub: {
+    color: '#64748B',
+    fontSize: 11,
+    marginTop: 1,
+  },
+  batchPreviewSection: {
+    marginBottom: 16,
+    gap: 8,
+  },
+  batchPreviewHeader: {
+    color: '#34D399',
+    fontSize: 13,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  batchItemCard: {
+    backgroundColor: '#131C31',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 11,
+  },
+  batchItemTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  batchItemStt: {
+    color: '#F59E0B',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  batchDupTag: {
+    color: '#FBBF24',
+    fontSize: 10,
+    fontWeight: '800',
+    backgroundColor: 'rgba(245, 158, 11, 0.15)',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  batchWarnTag: {
+    color: '#FCA5A5',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  batchItemMain: {
+    color: '#F8FAFC',
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  batchItemMeta: {
+    color: '#94A3B8',
+    fontSize: 11,
   },
 });

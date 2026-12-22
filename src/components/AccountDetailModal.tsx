@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { summarizeAccountSkins } from '../services/skinCatalogService';
 import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
-import { getPhoneChangeStatus } from '../utils/phoneParser';
+import { getPhoneChangeStatus, normalizePhoneDigits } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { AccountSkinsModal } from './AccountSkinsModal';
 import { SkinPickerModal } from './SkinPickerModal';
@@ -22,6 +22,7 @@ import { TotpBadge } from './TotpBadge';
 
 interface AccountDetailModalProps {
   account: GameAccount | null;
+  allAccounts?: GameAccount[];
   visible: boolean;
   skinCatalog: GameSkinItem[];
   nowMs: number;
@@ -37,6 +38,7 @@ interface AccountDetailModalProps {
 
 export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   account,
+  allAccounts = [],
   visible,
   skinCatalog,
   nowMs,
@@ -53,6 +55,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [showRawSecret, setShowRawSecret] = useState(false);
   const [skinsModalVisible, setSkinsModalVisible] = useState(false);
   const [skinPickerVisible, setSkinPickerVisible] = useState(false);
+  const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
 
   const skinSummary = useMemo(() => {
     if (!account || account.game !== 'lienquan') return null;
@@ -62,6 +65,12 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       account.reportedTotalSkins
     );
   }, [account, skinCatalog]);
+
+  const phoneStoredCount = useMemo(() => {
+    if (!account?.phone?.trim()) return 0;
+    const norm = normalizePhoneDigits(account.phone);
+    return allAccounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length || 1;
+  }, [account, allAccounts]);
 
   if (!account) return null;
 
@@ -244,6 +253,16 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
               label="Số điện thoại"
               value={account.phone || 'Chưa cập nhật'}
               isEmpty={!account.phone}
+              extraAction={
+                account.phone
+                  ? {
+                      icon: 'analytics-outline',
+                      badgeText: String(phoneStoredCount),
+                      badgeColor: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                      onPress: () => setPhoneCheckOpen(true),
+                    }
+                  : undefined
+              }
               onCopy={
                 account.phone
                   ? () => onCopyText('Số điện thoại', account.phone)
@@ -448,6 +467,79 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           onRefreshCatalog={onRefreshSkinCatalog}
           onToast={onToast}
         />
+
+        {/* Popup kiểm tra số acc đang lưu cho SĐT của tài khoản này (<3 xanh lá, =3 đỏ) */}
+        <Modal
+          visible={phoneCheckOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPhoneCheckOpen(false)}
+        >
+          <Pressable
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(2, 6, 23, 0.8)',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 24,
+            }}
+            onPress={() => setPhoneCheckOpen(false)}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 300,
+                backgroundColor: '#131C31',
+                borderRadius: 20,
+                borderWidth: 1.5,
+                borderColor: '#1E293B',
+                padding: 22,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: '#CBD5E1', fontSize: 15, fontWeight: '800', marginBottom: 14 }}>
+                {account.phone}
+              </Text>
+              <View
+                style={{
+                  width: 98,
+                  height: 98,
+                  borderRadius: 49,
+                  borderWidth: 3,
+                  borderColor: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                  backgroundColor:
+                    phoneStoredCount >= 3
+                      ? 'rgba(239, 68, 68, 0.16)'
+                      : 'rgba(16, 185, 129, 0.16)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginBottom: 10,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 44,
+                    fontWeight: '900',
+                    color: phoneStoredCount >= 3 ? '#EF4444' : '#10B981',
+                  }}
+                >
+                  {phoneStoredCount}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '700',
+                  color: phoneStoredCount >= 3 ? '#FCA5A5' : '#6EE7B7',
+                }}
+              >
+                {phoneStoredCount >= 3
+                  ? `Đủ tối đa ${phoneStoredCount}/3 acc`
+                  : `Đang lưu ${phoneStoredCount}/3 acc`}
+              </Text>
+            </View>
+          </Pressable>
+        </Modal>
       </View>
     </Modal>
   );
@@ -461,6 +553,8 @@ interface FieldRowProps {
   onCopy?: () => void;
   extraAction?: {
     icon: keyof typeof Ionicons.glyphMap;
+    badgeText?: string;
+    badgeColor?: string;
     onPress: () => void;
   };
 }
@@ -488,8 +582,30 @@ const FieldRow: React.FC<FieldRowProps> = ({
     </View>
     <View style={styles.fieldActions}>
       {extraAction && (
-        <Pressable onPress={extraAction.onPress} style={styles.smallIconBtn}>
-          <Ionicons name={extraAction.icon} size={18} color="#94A3B8" />
+        <Pressable
+          onPress={extraAction.onPress}
+          style={[
+            styles.smallIconBtn,
+            extraAction.badgeColor
+              ? {
+                  borderWidth: 1,
+                  borderColor: extraAction.badgeColor,
+                  backgroundColor: 'rgba(15, 23, 42, 0.9)',
+                  width: 'auto',
+                  paddingHorizontal: 9,
+                  flexDirection: 'row',
+                  gap: 4,
+                }
+              : undefined,
+          ]}
+        >
+          {extraAction.badgeText ? (
+            <Text style={{ color: extraAction.badgeColor || '#10B981', fontWeight: '900', fontSize: 13 }}>
+              {extraAction.badgeText}
+            </Text>
+          ) : (
+            <Ionicons name={extraAction.icon} size={18} color="#94A3B8" />
+          )}
         </Pressable>
       )}
       {onCopy && (

@@ -168,3 +168,125 @@ export function getPhoneChangeStatus(
     tone: 'waiting',
   };
 }
+
+/**
+ * Chuẩn hóa số điện thoại Việt Nam về 10 chữ số dạng 0xxxxxxxxx.
+ */
+export function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/[^\d+]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('+84') && digits.length >= 12) {
+    return '0' + digits.slice(3, 12);
+  }
+  if (digits.startsWith('84') && digits.length === 11) {
+    return '0' + digits.slice(2);
+  }
+  // Xử lý trường hợp Excel làm mất số 0 ở đầu (còn 9 số)
+  if (/^[35789]\d{8}$/.test(digits)) {
+    return '0' + digits;
+  }
+  if (/^0\d{9}$/.test(digits)) {
+    return digits;
+  }
+  return raw.trim();
+}
+
+const CARRIER_PREFIXES: { carrier: string; prefixes: string[] }[] = [
+  {
+    carrier: 'Viettel',
+    prefixes: ['086', '096', '097', '098', '032', '033', '034', '035', '036', '037', '038', '039'],
+  },
+  {
+    carrier: 'VinaPhone',
+    prefixes: ['088', '091', '094', '081', '082', '083', '084', '085'],
+  },
+  {
+    carrier: 'MobiFone',
+    prefixes: ['089', '090', '093', '070', '076', '077', '078', '079'],
+  },
+  {
+    carrier: 'Vietnamobile',
+    prefixes: ['092', '056', '058'],
+  },
+  {
+    carrier: 'iTel',
+    prefixes: ['087'],
+  },
+  {
+    carrier: 'Wintel / Reddi',
+    prefixes: ['055'],
+  },
+  {
+    carrier: 'Gmobile',
+    prefixes: ['099', '059'],
+  },
+];
+
+/**
+ * Tự động nhận diện nhà mạng di động Việt Nam từ đầu số SĐT.
+ */
+export function detectVietnameseCarrier(phone: string): string {
+  const norm = normalizePhoneDigits(phone);
+  if (norm.length < 3) return '';
+  const p3 = norm.slice(0, 3);
+  for (const item of CARRIER_PREFIXES) {
+    if (item.prefixes.includes(p3)) {
+      return item.carrier;
+    }
+  }
+  return '';
+}
+
+/**
+ * Tính trạng thái ngày hết hạn SIM (VD: "28/12/2026" hoặc "28/12").
+ */
+export function getSimExpiryStatus(
+  expiryDate?: string,
+  nowMs: number = Date.now()
+): { text: string; tone: 'ok' | 'soon' | 'expired'; diffDays?: number } | null {
+  if (!expiryDate || !expiryDate.trim()) return null;
+  const trimmed = expiryDate.trim();
+  const fullMatch = trimmed.match(/^(\d{1,2})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{2,4})$/);
+  const shortMatch = trimmed.match(/^(\d{1,2})\s*[/-]\s*(\d{1,2})$/);
+
+  let targetUtc: number | null = null;
+  let formatted = trimmed;
+
+  if (fullMatch) {
+    const d = parseInt(fullMatch[1], 10);
+    const m = parseInt(fullMatch[2], 10);
+    let y = parseInt(fullMatch[3], 10);
+    if (y < 100) y += 2000;
+    targetUtc = Date.UTC(y, m - 1, d);
+    formatted = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+  } else if (shortMatch) {
+    const d = parseInt(shortMatch[1], 10);
+    const m = parseInt(shortMatch[2], 10);
+    const now = new Date(nowMs);
+    targetUtc = Date.UTC(now.getFullYear(), m - 1, d);
+    if (targetUtc < nowMs - 60 * 86_400_000) {
+      targetUtc = Date.UTC(now.getFullYear() + 1, m - 1, d);
+    }
+    formatted = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+  }
+
+  if (targetUtc === null) {
+    return { text: `HSD: ${trimmed}`, tone: 'ok' };
+  }
+
+  const now = new Date(nowMs);
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((targetUtc - todayUtc) / 86_400_000);
+
+  if (diffDays < 0) {
+    return { text: `Hết hạn ${formatted}`, tone: 'expired', diffDays };
+  }
+  if (diffDays <= 14) {
+    return {
+      text: diffDays === 0 ? `Hết hạn hôm nay (${formatted})` : `Còn ${diffDays} ngày (${formatted})`,
+      tone: 'soon',
+      diffDays,
+    };
+  }
+  return { text: `${formatted} (còn ${diffDays} ngày)`, tone: 'ok', diffDays };
+}

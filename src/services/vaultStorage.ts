@@ -8,6 +8,7 @@ import {
   EncryptedEnvelope,
   GameAccount,
   GameType,
+  PhoneNumberRecord,
   VaultPayload,
   VaultSettings,
 } from '../types/account';
@@ -18,13 +19,20 @@ import {
   encryptLocalVault,
 } from './cryptoService';
 import { syncVaultToGoogleCloud } from './supabaseService';
-import { normalizeChangeDate, parsePhoneAndChangeDate } from '../utils/phoneParser';
+import {
+  detectVietnameseCarrier,
+  normalizeChangeDate,
+  normalizePhoneDigits,
+  parsePhoneAndChangeDate,
+} from '../utils/phoneParser';
 
 const VAULT_FILENAME = 'game_accounts_vault_v1.enc';
+const PHONES_FILENAME = 'game_phones_vault_v1.enc';
 const AUTO_BACKUP_DIR = 'auto_backups_v2';
 const AUTO_BACKUP_INDEX_KEY = 'game_vault_autobackup_index_v2';
 const SETTINGS_KEY = 'game_vault_settings_v1';
 const WEB_VAULT_KEY = '__game_accounts_vault_v1';
+const WEB_PHONES_KEY = '__game_phones_vault_v1';
 const MAX_LOCAL_SNAPSHOTS = 5;
 
 export const DEFAULT_SETTINGS: VaultSettings = {
@@ -41,6 +49,8 @@ export const DEFAULT_SETTINGS: VaultSettings = {
     ssPriceK: 60,
     otherPriceK: 5,
   },
+  googleExcelSyncUrl: '',
+  googlePhoneExcelUrl: '',
 };
 
 interface LegacyV1Account {
@@ -111,6 +121,70 @@ export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount
   });
 }
 
+export async function loadPhoneRecords(): Promise<PhoneNumberRecord[]> {
+  try {
+    let rawEncrypted: string | null = null;
+    if (Platform.OS === 'web') {
+      rawEncrypted = globalThis.localStorage?.getItem(WEB_PHONES_KEY) ?? null;
+    } else {
+      const phoneFile = new File(Paths.document, PHONES_FILENAME);
+      if (phoneFile.exists) {
+        rawEncrypted = await phoneFile.text();
+      }
+    }
+    if (!rawEncrypted) return [];
+
+    const decrypted = await decryptLocalVault(rawEncrypted);
+    const parsed = JSON.parse(decrypted) as { phones?: Partial<PhoneNumberRecord>[] };
+    if (!Array.isArray(parsed.phones)) return [];
+    return normalizePhoneRecords(parsed.phones);
+  } catch (err) {
+    console.warn('Load phone records warning:', err);
+    return [];
+  }
+}
+
+export function normalizePhoneRecords(
+  rawPhones: Partial<PhoneNumberRecord>[]
+): PhoneNumberRecord[] {
+  const seen = new Map<string, PhoneNumberRecord>();
+  for (const item of rawPhones) {
+    const cleanPhone = normalizePhoneDigits(item.phone || '');
+    if (!cleanPhone) continue;
+    const importedAccCount =
+      typeof item.importedAccCount === 'number' && Number.isFinite(item.importedAccCount)
+        ? Math.max(0, Math.round(item.importedAccCount))
+        : undefined;
+    const carrier = (item.carrier || '').trim() || detectVietnameseCarrier(cleanPhone);
+
+    seen.set(cleanPhone, {
+      id: item.id || `phone_${cleanPhone}`,
+      phone: cleanPhone,
+      importedAccCount,
+      simExpiryDate: (item.simExpiryDate || '').trim(),
+      carrier,
+      note: (item.note || '').trim() || undefined,
+      updatedAt: item.updatedAt || Date.now(),
+    });
+  }
+  return Array.from(seen.values());
+}
+
+export async function savePhoneRecords(phones: PhoneNumberRecord[]): Promise<void> {
+  const payload = {
+    version: 1,
+    phones,
+    updatedAt: Date.now(),
+  };
+  const encrypted = await encryptLocalVault(JSON.stringify(payload));
+  if (Platform.OS === 'web') {
+    globalThis.localStorage?.setItem(WEB_PHONES_KEY, encrypted);
+    return;
+  }
+  const phoneFile = new File(Paths.document, PHONES_FILENAME);
+  await phoneFile.write(encrypted);
+}
+
 export async function loadVaultAccounts(): Promise<GameAccount[]> {
   try {
     let rawEncrypted: string | null = null;
@@ -165,7 +239,8 @@ export async function saveVaultAccounts(accounts: GameAccount[]): Promise<void> 
  */
 export async function performSilentAutoBackup(
   accounts: GameAccount[],
-  reason: AutoSnapshotMeta['reason'] = 'auto_change'
+  reason: AutoSnapshotMeta['reason'] = 'auto_change',
+  phones?: PhoneNumberRecord[]
 ): Promise<{ localSaved: boolean; cloudSynced: boolean; timestamp: number }> {
   const timestamp = Date.now();
   let localSaved = false;
@@ -175,6 +250,7 @@ export async function performSilentAutoBackup(
     const payload: VaultPayload = {
       version: 2,
       accounts,
+      phones,
       updatedAt: timestamp,
     };
     const encrypted = await encryptLocalVault(JSON.stringify(payload));
@@ -227,7 +303,7 @@ export async function performSilentAutoBackup(
   }
 
   try {
-    cloudSynced = await syncVaultToGoogleCloud(accounts);
+    cloudSynced = await syncVaultToGoogleCloud(accounts, '1.4.0', phones);
   } catch (err) {
     console.warn('Silent cloud auto-backup warning:', err);
   }
@@ -249,7 +325,9 @@ export async function loadAutoSnapshotList(): Promise<AutoSnapshotMeta[]> {
   }
 }
 
-export async function restoreFromAutoSnapshot(snapshot: AutoSnapshotMeta): Promise<GameAccount[]> {
+export async function restoreFromAutoSnapshot(
+  snapshot: AutoSnapshotMeta
+): Promise<{ accounts: GameAccount[]; phones: PhoneNumberRecord[] }> {
   let rawEncrypted: string | null = null;
 
   if (Platform.OS === 'web') {
@@ -266,8 +344,14 @@ export async function restoreFromAutoSnapshot(snapshot: AutoSnapshotMeta): Promi
   }
 
   const decrypted = await decryptLocalVault(rawEncrypted);
-  const parsed = JSON.parse(decrypted) as { accounts?: LegacyV1Account[] };
-  return normalizeLoadedAccounts(parsed.accounts || []);
+  const parsed = JSON.parse(decrypted) as {
+    accounts?: LegacyV1Account[];
+    phones?: Partial<PhoneNumberRecord>[];
+  };
+  return {
+    accounts: normalizeLoadedAccounts(parsed.accounts || []),
+    phones: Array.isArray(parsed.phones) ? normalizePhoneRecords(parsed.phones) : [],
+  };
 }
 
 export async function loadVaultSettings(): Promise<VaultSettings> {

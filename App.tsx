@@ -22,6 +22,7 @@ import { AccountFormModal } from './src/components/AccountFormModal';
 import { GameHubScreen } from './src/components/GameHubScreen';
 import { GoogleAuthModal } from './src/components/GoogleAuthModal';
 import { LockScreen } from './src/components/LockScreen';
+import { PhoneManagerScreen } from './src/components/PhoneManagerScreen';
 import { SettingsModal } from './src/components/SettingsModal';
 import { SkinCheckerScreen } from './src/components/SkinCheckerScreen';
 import { UpdateModal } from './src/components/UpdateModal';
@@ -33,12 +34,15 @@ import {
 } from './src/services/skinCatalogService';
 import { getCurrentGoogleUser } from './src/services/supabaseService';
 import { checkAppUpdates } from './src/services/updateService';
-import { getPhoneChangeStatus } from './src/utils/phoneParser';
+import { getPhoneChangeStatus, normalizePhoneDigits } from './src/utils/phoneParser';
 import {
   DEFAULT_SETTINGS,
+  loadPhoneRecords,
   loadVaultAccounts,
   loadVaultSettings,
+  normalizePhoneRecords,
   performSilentAutoBackup,
+  savePhoneRecords,
   saveVaultAccounts,
   saveVaultSettings,
 } from './src/services/vaultStorage';
@@ -51,12 +55,15 @@ import {
   GameSkinItem,
   GameType,
   GoogleUserProfile,
+  PhoneNumberDraft,
+  PhoneNumberRecord,
   SortOrder,
   VaultSettings,
 } from './src/types/account';
 
 function VaultApp() {
   const [accounts, setAccounts] = useState<GameAccount[]>([]);
+  const [phones, setPhones] = useState<PhoneNumberRecord[]>([]);
   const [settings, setSettings] = useState<VaultSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
@@ -65,7 +72,9 @@ function VaultApp() {
   // Phân luồng 2 tựa game: null = màn hình Chọn Game (Liên Quân / Free Fire)
   const [activeGame, setActiveGame] = useState<GameType | null>(null);
   const [skinCheckerActive, setSkinCheckerActive] = useState(false);
+  const [phoneManagerActive, setPhoneManagerActive] = useState(false);
   const [formTargetGame, setFormTargetGame] = useState<GameType>('lienquan');
+  const [formInitialBatchMode, setFormInitialBatchMode] = useState(false);
   const [prefillSkinDraft, setPrefillSkinDraft] = useState<{
     ownedSkinIds: string[];
     reportedTotalSkins?: number;
@@ -100,6 +109,8 @@ function VaultApp() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountsRef = useRef<GameAccount[]>([]);
   accountsRef.current = accounts;
+  const phonesRef = useRef<PhoneNumberRecord[]>([]);
+  phonesRef.current = phones;
 
   const showToast = useCallback((msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -138,16 +149,23 @@ function VaultApp() {
   useEffect(() => {
     (async () => {
       try {
-        const [loadedSettings, loadedAccounts, existingGoogleUser, cachedSkins] =
-          await Promise.all([
-            loadVaultSettings(),
-            loadVaultAccounts(),
-            getCurrentGoogleUser().catch(() => null),
-            loadActiveSkinCatalog().catch(() => getBundledSkinCatalog()),
-          ]);
+        const [
+          loadedSettings,
+          loadedAccounts,
+          loadedPhones,
+          existingGoogleUser,
+          cachedSkins,
+        ] = await Promise.all([
+          loadVaultSettings(),
+          loadVaultAccounts(),
+          loadPhoneRecords(),
+          getCurrentGoogleUser().catch(() => null),
+          loadActiveSkinCatalog().catch(() => getBundledSkinCatalog()),
+        ]);
 
         setSettings(loadedSettings);
         setAccounts(loadedAccounts);
+        setPhones(loadedPhones);
         setGoogleUser(existingGoogleUser);
         setSkinCatalog(cachedSkins);
 
@@ -177,7 +195,11 @@ function VaultApp() {
         }
         if (nextState === 'background') {
           if (accountsRef.current.length > 0) {
-            performSilentAutoBackup(accountsRef.current, 'background').catch(() => {});
+            performSilentAutoBackup(
+              accountsRef.current,
+              'background',
+              phonesRef.current
+            ).catch(() => {});
           }
           if (
             settings.autoLockOnBackground &&
@@ -199,10 +221,19 @@ function VaultApp() {
   /**
    * Lưu kho chính + TỰ ĐỘNG SAO LƯU NGẦM KHÔNG CẦN HỎI (Local Snapshot + Google Cloud).
    */
-  const persistAccountsWithAutoBackup = async (nextAccounts: GameAccount[]) => {
+  const persistAccountsWithAutoBackup = async (
+    nextAccounts: GameAccount[],
+    nextPhones: PhoneNumberRecord[] = phonesRef.current
+  ) => {
     setAccounts(nextAccounts);
     await saveVaultAccounts(nextAccounts);
-    performSilentAutoBackup(nextAccounts, 'auto_change').catch(() => {});
+    performSilentAutoBackup(nextAccounts, 'auto_change', nextPhones).catch(() => {});
+  };
+
+  const persistPhonesWithBackup = async (nextPhones: PhoneNumberRecord[]) => {
+    setPhones(nextPhones);
+    await savePhoneRecords(nextPhones);
+    performSilentAutoBackup(accountsRef.current, 'auto_change', nextPhones).catch(() => {});
   };
 
   const handleCopyText = async (label: string, value: string) => {
@@ -246,6 +277,86 @@ function VaultApp() {
     await persistAccountsWithAutoBackup(updated);
   };
 
+  /**
+   * Nhập nhiều tài khoản cùng lúc (không xảy ra xung đột STT hoặc ghi đè trạng thái).
+   */
+  const handleSaveAccountsBatch = async (drafts: AccountDraft[]) => {
+    if (drafts.length === 0) return;
+    const baseTs = Date.now();
+    const usedSttsByGame: Record<GameType, Set<number>> = {
+      lienquan: new Set(accounts.filter((a) => a.game === 'lienquan').map((a) => a.stt)),
+      freefire: new Set(accounts.filter((a) => a.game === 'freefire').map((a) => a.stt)),
+    };
+
+    const newRecords: GameAccount[] = drafts.map((draft, i) => {
+      const usedSet = usedSttsByGame[draft.game];
+      let stt = draft.stt;
+      if (usedSet.has(stt)) {
+        let candidate = Math.max(1, ...Array.from(usedSet)) + 1;
+        while (usedSet.has(candidate)) candidate++;
+        stt = candidate;
+      }
+      usedSet.add(stt);
+
+      return {
+        id: generateId(),
+        ...draft,
+        stt,
+        createdAt: baseTs + i,
+        updatedAt: baseTs + i,
+      };
+    });
+
+    const updated = [...newRecords, ...accounts];
+    if (Platform.OS !== 'web') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    }
+    setPrefillSkinDraft(null);
+    await persistAccountsWithAutoBackup(updated);
+    showToast(`Đã nhập ${newRecords.length} tài khoản không xung đột!`);
+  };
+
+  const handleSavePhoneRecord = async (draft: PhoneNumberDraft, existingId?: string) => {
+    const cleanPhone = normalizePhoneDigits(draft.phone);
+    const timestamp = Date.now();
+    let updated: PhoneNumberRecord[];
+
+    const sameTarget = phones.find(
+      (p) => p.id === existingId || normalizePhoneDigits(p.phone) === cleanPhone
+    );
+
+    if (sameTarget) {
+      updated = phones.map((p) =>
+        p.id === sameTarget.id
+          ? {
+              ...p,
+              ...draft,
+              phone: cleanPhone,
+              updatedAt: timestamp,
+            }
+          : p
+      );
+      showToast(`Đã cập nhật SĐT ${cleanPhone}`);
+    } else {
+      const created: PhoneNumberRecord = {
+        id: `phone_${cleanPhone}`,
+        ...draft,
+        phone: cleanPhone,
+        updatedAt: timestamp,
+      };
+      updated = [created, ...phones];
+      showToast(`Đã thêm SĐT ${cleanPhone}`);
+    }
+
+    await persistPhonesWithBackup(updated);
+  };
+
+  const handleDeletePhoneRecord = async (id: string) => {
+    const updated = phones.filter((p) => p.id !== id);
+    await persistPhonesWithBackup(updated);
+    showToast('Đã xóa số điện thoại khỏi danh sách SIM');
+  };
+
   const handleToggleSold = async (id: string) => {
     const updated = accounts.map((acc) =>
       acc.id === id ? { ...acc, isSold: !acc.isSold, updatedAt: Date.now() } : acc
@@ -284,6 +395,58 @@ function VaultApp() {
     await saveVaultSettings(nextSettings);
   };
 
+  const mergeAccountsSafely = (
+    baseAccounts: GameAccount[],
+    imported: GameAccount[]
+  ): GameAccount[] => {
+    const existingById = new Map(baseAccounts.map((a) => [a.id, a]));
+    const usedSttsByGame: Record<GameType, Set<number>> = {
+      lienquan: new Set(baseAccounts.filter((a) => a.game === 'lienquan').map((a) => a.stt)),
+      freefire: new Set(baseAccounts.filter((a) => a.game === 'freefire').map((a) => a.stt)),
+    };
+    const existingByUserGame = new Map<string, GameAccount>();
+    for (const acc of baseAccounts) {
+      existingByUserGame.set(`${acc.game}::${acc.username.trim().toLowerCase()}`, acc);
+    }
+
+    for (const item of imported) {
+      const idMatch = item.id ? existingById.get(item.id) : undefined;
+      const userKey = `${item.game}::${item.username.trim().toLowerCase()}`;
+      const userMatch = existingByUserGame.get(userKey);
+      const target = idMatch || userMatch;
+
+      if (target) {
+        existingById.set(target.id, {
+          ...target,
+          ...item,
+          id: target.id,
+          stt: target.stt,
+          ownedSkinIds:
+            item.ownedSkinIds && item.ownedSkinIds.length > 0
+              ? item.ownedSkinIds
+              : target.ownedSkinIds,
+          updatedAt: Date.now(),
+        });
+      } else {
+        const usedSet = usedSttsByGame[item.game];
+        let stt = item.stt;
+        if (!stt || usedSet.has(stt)) {
+          let next = usedSet.size > 0 ? Math.max(...Array.from(usedSet)) + 1 : 1;
+          while (usedSet.has(next)) next++;
+          stt = next;
+        }
+        usedSet.add(stt);
+
+        const newId = item.id || generateId();
+        const created: GameAccount = { ...item, id: newId, stt };
+        existingById.set(newId, created);
+        existingByUserGame.set(userKey, created);
+      }
+    }
+
+    return Array.from(existingById.values());
+  };
+
   const handleImportAccounts = async (
     imported: GameAccount[],
     mode: 'merge' | 'replace'
@@ -293,13 +456,57 @@ function VaultApp() {
       return;
     }
 
-    const existingMap = new Map(accounts.map((a) => [a.id, a]));
-    for (const item of imported) {
-      const id = item.id || generateId();
-      existingMap.set(id, { ...item, id });
-    }
-    const merged = Array.from(existingMap.values());
+    const merged = mergeAccountsSafely(accounts, imported);
     await persistAccountsWithAutoBackup(merged);
+  };
+
+  const handleImportExcelBundle = async (
+    importedAccounts: GameAccount[],
+    importedPhones: PhoneNumberRecord[],
+    mode: 'merge' | 'replace'
+  ) => {
+    let nextPhones = phones;
+    if (importedPhones.length > 0 || mode === 'replace') {
+      if (mode === 'replace' && importedPhones.length > 0) {
+        nextPhones = normalizePhoneRecords(importedPhones);
+      } else if (importedPhones.length > 0) {
+        const phoneMap = new Map(
+          phones.map((p) => [normalizePhoneDigits(p.phone), p])
+        );
+        for (const inc of normalizePhoneRecords(importedPhones)) {
+          const norm = normalizePhoneDigits(inc.phone);
+          const prev = phoneMap.get(norm);
+          phoneMap.set(norm, {
+            ...prev,
+            ...inc,
+            id: prev?.id || inc.id,
+            simExpiryDate: inc.simExpiryDate || prev?.simExpiryDate || '',
+            carrier: inc.carrier || prev?.carrier || '',
+            importedAccCount:
+              inc.importedAccCount !== undefined
+                ? inc.importedAccCount
+                : prev?.importedAccCount,
+            note: inc.note || prev?.note,
+            updatedAt: Date.now(),
+          });
+        }
+        nextPhones = Array.from(phoneMap.values());
+      }
+      setPhones(nextPhones);
+      await savePhoneRecords(nextPhones);
+    }
+
+    let nextAccounts = accounts;
+    if (importedAccounts.length > 0 || (mode === 'replace' && importedPhones.length === 0)) {
+      nextAccounts =
+        mode === 'replace'
+          ? importedAccounts
+          : mergeAccountsSafely(accounts, importedAccounts);
+      setAccounts(nextAccounts);
+      await saveVaultAccounts(nextAccounts);
+    }
+
+    performSilentAutoBackup(nextAccounts, 'auto_change', nextPhones).catch(() => {});
   };
 
   const cycleSortOrder = () => {
@@ -400,7 +607,20 @@ function VaultApp() {
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="light" />
 
-      {skinCheckerActive ? (
+      {phoneManagerActive ? (
+        <PhoneManagerScreen
+          phones={phones}
+          accounts={accounts}
+          settings={settings}
+          nowMs={nowMs}
+          onSavePhone={handleSavePhoneRecord}
+          onDeletePhone={handleDeletePhoneRecord}
+          onImportExcelBundle={handleImportExcelBundle}
+          onUpdateSettings={handleUpdateSettings}
+          onBack={() => setPhoneManagerActive(false)}
+          onToast={showToast}
+        />
+      ) : skinCheckerActive ? (
         <SkinCheckerScreen
           catalog={skinCatalog}
           settings={settings}
@@ -411,6 +631,7 @@ function VaultApp() {
             setActiveGame('lienquan');
             setFormTargetGame('lienquan');
             setEditingAccount(null);
+            setFormInitialBatchMode(false);
             setPrefillSkinDraft({ ownedSkinIds, reportedTotalSkins });
             setFormVisible(true);
           }}
@@ -421,6 +642,7 @@ function VaultApp() {
         /* MÀN HÌNH PHÂN LUỒNG 2 TỰA GAME NGAY TỪ ĐẦU */
         <GameHubScreen
           accounts={accounts}
+          phones={phones}
           googleUser={googleUser}
           hasUpdate={hasUpdate}
           updateManifest={updateManifest}
@@ -435,10 +657,12 @@ function VaultApp() {
             setActiveGame(game);
             setFormTargetGame(game);
             setEditingAccount(null);
+            setFormInitialBatchMode(false);
             setPrefillSkinDraft(null);
             setFormVisible(true);
           }}
           onOpenSkinChecker={() => setSkinCheckerActive(true)}
+          onOpenPhoneManager={() => setPhoneManagerActive(true)}
           onOpenSettings={() => setSettingsVisible(true)}
           onOpenGoogle={() => {
             setIsFirstOnboarding(false);
@@ -500,6 +724,18 @@ function VaultApp() {
                 </Pressable>
               )}
               <Pressable
+                onPress={() => {
+                  setFormTargetGame(activeGame);
+                  setEditingAccount(null);
+                  setFormInitialBatchMode(true);
+                  setPrefillSkinDraft(null);
+                  setFormVisible(true);
+                }}
+                style={styles.iconActionBtn}
+              >
+                <Ionicons name="layers-outline" size={18} color="#F59E0B" />
+              </Pressable>
+              <Pressable
                 onPress={() => setSettingsVisible(true)}
                 style={styles.iconActionBtn}
               >
@@ -510,6 +746,7 @@ function VaultApp() {
                 onPress={() => {
                   setFormTargetGame(activeGame);
                   setEditingAccount(null);
+                  setFormInitialBatchMode(false);
                   setPrefillSkinDraft(null);
                   setFormVisible(true);
                 }}
@@ -646,6 +883,7 @@ function VaultApp() {
       {/* Modal Chi tiết */}
       <AccountDetailModal
         account={selectedAccount}
+        allAccounts={accounts}
         visible={selectedAccount !== null}
         skinCatalog={skinCatalog}
         nowMs={nowMs}
@@ -654,6 +892,7 @@ function VaultApp() {
           setSelectedAccountId(null);
           setFormTargetGame(acc.game);
           setEditingAccount(acc);
+          setFormInitialBatchMode(false);
           setFormVisible(true);
         }}
         onDelete={handleDeleteAccount}
@@ -664,34 +903,39 @@ function VaultApp() {
         onToast={showToast}
       />
 
-      {/* Modal Thêm / Sửa (Không còn ô tên game, có STT tự nhập) */}
+      {/* Modal Thêm / Sửa (Hỗ trợ Nhập 1 Acc hoặc Nhập nhiều Acc hàng loạt không xung đột) */}
       <AccountFormModal
         visible={formVisible}
         activeGame={formTargetGame}
         existingGameAccounts={accounts}
         editingAccount={editingAccount}
+        initialBatchMode={formInitialBatchMode}
         prefillSkinDraft={prefillSkinDraft}
         skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => {
           setFormVisible(false);
           setEditingAccount(null);
+          setFormInitialBatchMode(false);
           setPrefillSkinDraft(null);
         }}
         onSave={handleSaveAccount}
+        onSaveBatch={handleSaveAccountsBatch}
         onRefreshSkinCatalog={handleRefreshSkinCatalog}
         onToast={showToast}
       />
 
-      {/* Modal Cài đặt, Tùy biến 6 Icon, Google Cloud & Sao lưu */}
+      {/* Modal Cài đặt, Tùy biến 6 Icon, Excel / Google & Sao lưu */}
       <SettingsModal
         visible={settingsVisible}
         accounts={accounts}
+        phones={phones}
         settings={settings}
         googleUser={googleUser}
         onClose={() => setSettingsVisible(false)}
         onUpdateSettings={handleUpdateSettings}
         onImportAccounts={handleImportAccounts}
+        onImportExcelBundle={handleImportExcelBundle}
         onOpenGoogleLogin={() => {
           setIsFirstOnboarding(false);
           setGoogleModalVisible(true);

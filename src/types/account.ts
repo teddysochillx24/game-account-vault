@@ -66,6 +66,23 @@ export type AccountDraft = Omit<GameAccount, 'id' | 'createdAt' | 'updatedAt'>;
 
 export type FilterStatus = 'all' | 'available' | 'sold';
 
+export interface PhoneNumberRecord {
+  id: string;
+  /** Số điện thoại chuẩn hóa (10 số) */
+  phone: string;
+  /** Tổng số acc đang lưu được nhập từ Excel (dùng làm giá trị tham khảo nếu kho chưa có acc gán SĐT này) */
+  importedAccCount?: number;
+  /** Ngày hết hạn SIM (DD/MM/YYYY hoặc DD/MM) */
+  simExpiryDate: string;
+  /** Nhà mạng (Viettel, VinaPhone, MobiFone, Vietnamobile...) */
+  carrier: string;
+  /** Ghi chú thêm */
+  note?: string;
+  updatedAt: number;
+}
+
+export type PhoneNumberDraft = Omit<PhoneNumberRecord, 'id' | 'updatedAt'>;
+
 export interface SkinValuationRates {
   sssPriceK: number;
   animePriceK: number;
@@ -90,6 +107,10 @@ export interface VaultSettings {
   skinCheckerBookmarks?: string[];
   /** Đơn giá định giá nhanh (nghìn VNĐ/skin) theo từng bậc */
   skinValuationRates?: SkinValuationRates;
+  /** Link Google Sheets / Google Drive file Excel lưu tài khoản & SĐT */
+  googleExcelSyncUrl?: string;
+  /** Link Google Sheets / Drive riêng cho danh sách Số điện thoại (tùy chọn) */
+  googlePhoneExcelUrl?: string;
 }
 
 export interface AutoSnapshotMeta {
@@ -103,6 +124,7 @@ export interface AutoSnapshotMeta {
 export interface VaultPayload {
   version: 2;
   accounts: GameAccount[];
+  phones?: PhoneNumberRecord[];
   updatedAt: number;
 }
 
