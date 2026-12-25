@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
+import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
+import * as Sharing from 'expo-sharing';
 import { extractTextFromImage, isSupported as isOcrSupported } from 'expo-text-extractor';
-import * as WebBrowser from 'expo-web-browser';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -16,31 +17,14 @@ import {
   View,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
-import type {
-  IOSWebViewProps,
-  WebViewMessageEvent,
-  WebViewNavigation,
-} from 'react-native-webview/lib/WebViewTypes';
-
-type WebViewHandle = {
-  goBack: () => void;
-  goForward: () => void;
-  reload: () => void;
-  injectJavaScript: (script: string) => void;
-};
-
-const NativeWebView = WebView as unknown as React.ForwardRefExoticComponent<
-  IOSWebViewProps & React.RefAttributes<WebViewHandle>
->;
+import type { IOSWebViewProps } from 'react-native-webview/lib/WebViewTypes';
 import {
-  DEFAULT_SKIN_VALUATION_RATES,
-  estimateAccountValuation,
-  formatVndFromK,
+  buildSkinShowcaseHtml,
   normalizeVietnameseText,
   scanSkinsFromMixedText,
   summarizeAccountSkins,
 } from '../services/skinCatalogService';
-import { GameSkinItem, SkinValuationRates, VaultSettings } from '../types/account';
+import { GameSkinItem } from '../types/account';
 import { SkinPickerModal } from './SkinPickerModal';
 import {
   ShowcaseFilter,
@@ -50,93 +34,40 @@ import {
   SkinZoomModal,
 } from './SkinShowcaseParts';
 
-type CheckerTab = 'web' | 'scan' | 'result';
+const NativeWebView = WebView as unknown as React.ComponentType<IOSWebViewProps>;
+
+type CheckerTab = 'scan' | 'result' | 'web_preview';
 
 interface SkinCheckerScreenProps {
   catalog: GameSkinItem[];
-  settings: VaultSettings;
-  onUpdateSettings: (next: VaultSettings) => Promise<void>;
   onRefreshSkinCatalog: () => Promise<void>;
-  onSaveToVault: (ownedSkinIds: string[], reportedTotalSkins?: number) => void;
   onBack: () => void;
   onToast: (msg: string) => void;
 }
 
-const MOBILE_SAFARI_UA =
-  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
-
-const EXTRACT_PAGE_SKINS_JS = `
-(function() {
-  try {
-    var parts = [];
-    if (document.body && document.body.innerText) {
-      parts.push(document.body.innerText);
-    }
-    var imgs = document.querySelectorAll('img[alt], img[title]');
-    for (var i = 0; i < imgs.length; i++) {
-      var alt = imgs[i].getAttribute('alt') || imgs[i].getAttribute('title') || '';
-      if (alt && alt.trim().length >= 3) parts.push(alt.trim());
-    }
-    window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: 'SKIN_SCAN',
-      url: window.location.href,
-      text: parts.join('\\n')
-    }));
-  } catch (e) {
-    window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: 'SKIN_SCAN_ERROR',
-      message: String(e)
-    }));
-  }
-})();
-true;
-`;
-
-function normalizeWebUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
-}
-
 export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
   catalog,
-  settings,
-  onUpdateSettings,
   onRefreshSkinCatalog,
-  onSaveToVault,
   onBack,
   onToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<CheckerTab>('web');
+  const [activeTab, setActiveTab] = useState<CheckerTab>('scan');
 
-  // Trình duyệt Web Check (người dùng tự nhập đường dẫn & tự đăng nhập tài khoản của họ)
-  const [urlInput, setUrlInput] = useState(settings.skinCheckerWebUrl || '');
-  const [activeWebUrl, setActiveWebUrl] = useState(settings.skinCheckerWebUrl || '');
-  const [webLoading, setWebLoading] = useState(false);
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [canGoForward, setCanGoForward] = useState(false);
-  const webViewRef = useRef<WebViewHandle | null>(null);
-
-  // Dán văn bản / Quét ảnh OCR
+  // Nhập / Quét OCR hàng loạt
+  const [accountTitle, setAccountTitle] = useState('');
   const [manualText, setManualText] = useState('');
   const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrProgressText, setOcrProgressText] = useState('');
   const [lastScanNote, setLastScanNote] = useState('');
 
-  // Kết quả kiểm tra & Định giá
+  // Kết quả Check Skin
   const [checkedSkinIds, setCheckedSkinIds] = useState<string[]>([]);
   const [reportedTotalText, setReportedTotalText] = useState('');
   const [filterTier, setFilterTier] = useState<ShowcaseFilter>('all');
   const [resultSearch, setResultSearch] = useState('');
   const [zoomSkin, setZoomSkin] = useState<GameSkinItem | null>(null);
   const [pickerVisible, setPickerVisible] = useState(false);
-  const [showRateEditor, setShowRateEditor] = useState(false);
-
-  const bookmarks = settings.skinCheckerBookmarks || [];
-  const rates: SkinValuationRates = {
-    ...DEFAULT_SKIN_VALUATION_RATES,
-    ...(settings.skinValuationRates || {}),
-  };
+  const [exportingHtml, setExportingHtml] = useState(false);
 
   const parsedReportedTotal = useMemo(() => {
     const n = parseInt(reportedTotalText.trim(), 10);
@@ -148,11 +79,6 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
     [checkedSkinIds, catalog, parsedReportedTotal]
   );
 
-  const valuation = useMemo(
-    () => estimateAccountValuation(summary, rates),
-    [summary, rates]
-  );
-
   const filteredResultSkins = useMemo(() => {
     const q = normalizeVietnameseText(resultSearch);
     return summary.ownedSkins.filter((s) => {
@@ -160,58 +86,25 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
       if (!q) return true;
       return (
         normalizeVietnameseText(s.name).includes(q) ||
-        normalizeVietnameseText(s.hero).includes(q)
+        normalizeVietnameseText(s.hero).includes(q) ||
+        normalizeVietnameseText(s.subLabel).includes(q)
       );
     });
   }, [summary.ownedSkins, filterTier, resultSearch]);
 
-  const persistWebUrl = async (url: string) => {
-    await onUpdateSettings({
-      ...settings,
-      skinCheckerWebUrl: url,
-    });
-  };
+  const webCheckHtml = useMemo(
+    () =>
+      buildSkinShowcaseHtml(
+        summary,
+        accountTitle.trim() || 'Tài Khoản Liên Quân Mobile'
+      ),
+    [summary, accountTitle]
+  );
 
-  const handleOpenWebUrl = async (rawUrl?: string) => {
-    const normalized = normalizeWebUrl(rawUrl ?? urlInput);
-    if (!normalized) {
-      onToast('Vui lòng nhập đường dẫn trang web cần mở');
-      return;
-    }
-    setUrlInput(normalized);
-    setActiveWebUrl(normalized);
-    await persistWebUrl(normalized);
-  };
-
-  const handleToggleBookmark = async () => {
-    const target = normalizeWebUrl(activeWebUrl || urlInput);
-    if (!target) {
-      onToast('Hãy mở hoặc nhập đường dẫn web trước khi lưu');
-      return;
-    }
-    const exists = bookmarks.includes(target);
-    const nextBookmarks = exists
-      ? bookmarks.filter((b) => b !== target)
-      : [target, ...bookmarks.filter((b) => b !== target)].slice(0, 8);
-    await onUpdateSettings({
-      ...settings,
-      skinCheckerBookmarks: nextBookmarks,
-    });
-    onToast(exists ? 'Đã bỏ lưu đường dẫn web' : 'Đã lưu đường dẫn web vào lối tắt!');
-  };
-
-  const handleOpenInSafari = async () => {
-    const target = normalizeWebUrl(activeWebUrl || urlInput);
-    if (!target) {
-      onToast('Vui lòng nhập đường dẫn web trước');
-      return;
-    }
-    try {
-      await WebBrowser.openBrowserAsync(target);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Không thể mở trình duyệt ngoài');
-    }
-  };
+  const missingCount =
+    parsedReportedTotal && parsedReportedTotal > summary.ownedCount
+      ? parsedReportedTotal - summary.ownedCount
+      : 0;
 
   const processDetectedText = (
     rawText: string,
@@ -239,14 +132,6 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
     onToast(`Đã quét & nhận diện ${matched.length} skin từ ${sourceLabel}!`);
   };
 
-  const handleTriggerWebScan = () => {
-    if (!activeWebUrl || !webViewRef.current) {
-      onToast('Hãy mở trang web có danh sách trang phục trước');
-      return;
-    }
-    webViewRef.current.injectJavaScript(EXTRACT_PAGE_SKINS_JS);
-  };
-
   const handlePickImagesOcr = async () => {
     try {
       if (Platform.OS !== 'web') {
@@ -260,7 +145,7 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
       const picked = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsMultipleSelection: true,
-        selectionLimit: 12,
+        selectionLimit: 60,
         quality: 1,
       });
 
@@ -274,8 +159,12 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
       }
 
       setOcrBusy(true);
+      const totalImgs = picked.assets.length;
       const allLines: string[] = [];
-      for (const asset of picked.assets) {
+
+      for (let i = 0; i < totalImgs; i++) {
+        setOcrProgressText(`Đang quét ảnh ${i + 1}/${totalImgs}...`);
+        const asset = picked.assets[i];
         try {
           const lines = await extractTextFromImage(asset.uri);
           if (Array.isArray(lines) && lines.length > 0) {
@@ -291,11 +180,12 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
         return;
       }
 
-      processDetectedText(allLines.join('\n'), `${picked.assets.length} ảnh màn hình`, false);
+      processDetectedText(allLines.join('\n'), `${totalImgs} ảnh màn hình`, false);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Lỗi khi quét ảnh màn hình');
     } finally {
       setOcrBusy(false);
+      setOcrProgressText('');
     }
   };
 
@@ -309,18 +199,6 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
     processDetectedText(clip, 'Clipboard', false);
   };
 
-  const handleUpdateRate = async (field: keyof SkinValuationRates, text: string) => {
-    const parsed = parseInt(text.replace(/\D/g, ''), 10);
-    const nextRates: SkinValuationRates = {
-      ...rates,
-      [field]: Number.isFinite(parsed) ? parsed : 0,
-    };
-    await onUpdateSettings({
-      ...settings,
-      skinValuationRates: nextRates,
-    });
-  };
-
   const handleResetSession = () => {
     setCheckedSkinIds([]);
     setReportedTotalText('');
@@ -328,16 +206,15 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
     setLastScanNote('');
     setFilterTier('all');
     setResultSearch('');
-    onToast('Đã làm mới phiên kiểm tra skin');
+    onToast('Đã làm mới phiên Check Skin');
   };
 
-  const handleCopyValuationReport = async () => {
+  const handleCopySkinReport = async () => {
+    const title = accountTitle.trim() || 'Acc Liên Quân Mobile';
     const lines: string[] = [
-      `[KIỂM TRA & ĐỊNH GIÁ SKIN LIÊN QUÂN]`,
+      `[CHECK SKIN LIÊN QUÂN • ${title}]`,
       `Tổng skin hiện có: ${summary.displayTotal} / ${summary.totalGameSkins} skin toàn game`,
-      `• SSS: ${summary.sssCount} | SS: ${summary.ssCount} | Anime VIP: ${summary.animeVipCount}`,
-      `• Ước tính bán tham khảo: ${formatVndFromK(valuation.totalEstimatedK)}`,
-      `• Gợi ý giá nhập thu mua: ${formatVndFromK(valuation.buyLowK)} – ${formatVndFromK(valuation.buyHighK)}`,
+      `• SSS: ${summary.sssCount} | Anime VIP: ${summary.animeVipCount} | SS: ${summary.ssCount} | Khác: ${summary.otherCount}`,
     ];
     const vipList = summary.ownedSkins.filter((s) => s.tier !== 'other');
     if (vipList.length > 0) {
@@ -348,7 +225,48 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
       }
     }
     await Clipboard.setStringAsync(lines.join('\n'));
-    onToast('Đã copy báo cáo kiểm tra & định giá!');
+    onToast('Đã copy danh sách skin gửi khách!');
+  };
+
+  const handleExportHtmlWebCheck = async () => {
+    if (summary.ownedSkins.length === 0) {
+      onToast('Chưa có skin nào để xuất trang Web Check');
+      return;
+    }
+    try {
+      setExportingHtml(true);
+      const dateTag = new Date().toISOString().slice(0, 10);
+      const fileName = `web-check-skin-${dateTag}.html`;
+
+      if (Platform.OS === 'web') {
+        const blob = new Blob([webCheckHtml], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(url);
+        onToast('Đã tải trang Web Check (.html)!');
+        return;
+      }
+
+      const tempFile = new File(Paths.cache, fileName);
+      await tempFile.write(webCheckHtml);
+      const canShare = await Sharing.isAvailableAsync();
+      if (!canShare) {
+        onToast('Thiết bị không hỗ trợ chia sẻ tệp');
+        return;
+      }
+      await Sharing.shareAsync(tempFile.uri, {
+        mimeType: 'text/html',
+        dialogTitle: 'Chia sẻ trang Web Check Skin Liên Quân',
+        UTI: 'public.html',
+      });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Lỗi xuất trang Web Check');
+    } finally {
+      setExportingHtml(false);
+    }
   };
 
   return (
@@ -357,282 +275,70 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
       <View style={styles.header}>
         <Pressable onPress={onBack} style={styles.backBtn} hitSlop={8}>
           <Ionicons name="chevron-back" size={22} color="#38BDF8" />
-          <Text style={styles.backText}>Kho</Text>
+          <Text style={styles.backText}>Sảnh</Text>
         </Pressable>
 
         <View style={{ flex: 1, alignItems: 'center' }}>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            Kiểm Tra & Định Giá Skin
+            Web Check Skin Liên Quân
           </Text>
           <Text style={styles.headerSub} numberOfLines={1}>
-            Liên Quân Mobile • {catalog.length} trang phục chuẩn
+            Tích hợp nội bộ • {catalog.length} trang phục chuẩn
           </Text>
         </View>
 
-        <Pressable
-          onPress={() => onSaveToVault(checkedSkinIds, parsedReportedTotal)}
-          style={styles.saveVaultBtn}
-        >
-          <Ionicons name="bookmark-outline" size={14} color="#0B1120" />
-          <Text style={styles.saveVaultText}>Lưu Kho</Text>
+        <Pressable onPress={handleResetSession} style={styles.resetTopBtn}>
+          <Ionicons name="refresh-outline" size={16} color="#94A3B8" />
         </Pressable>
       </View>
 
-      {/* 3 Tab chức năng tách riêng */}
+      {/* 3 Tab chức năng tích hợp hoàn toàn trong app */}
       <View style={styles.tabBar}>
         <CheckerTabBtn
-          icon="globe-outline"
-          label="Web Check"
-          active={activeTab === 'web'}
-          onPress={() => setActiveTab('web')}
-        />
-        <CheckerTabBtn
           icon="scan-outline"
-          label="Quét ảnh / Dán"
+          label="Quét & Nhập"
           active={activeTab === 'scan'}
           onPress={() => setActiveTab('scan')}
         />
         <CheckerTabBtn
-          icon="pricetag-outline"
-          label={`Kết quả (${summary.displayTotal})`}
+          icon="grid-outline"
+          label={`Danh sách (${summary.displayTotal})`}
           active={activeTab === 'result'}
           onPress={() => setActiveTab('result')}
         />
+        <CheckerTabBtn
+          icon="globe-outline"
+          label="Web Check"
+          active={activeTab === 'web_preview'}
+          onPress={() => setActiveTab('web_preview')}
+        />
       </View>
 
-      {/* TAB 1: TRÌNH DUYỆT WEB CHECK */}
-      {activeTab === 'web' && (
-        <View style={{ flex: 1 }}>
-          {/* Thanh nhập Đường dẫn Web */}
-          <View style={styles.urlBarWrap}>
-            <View style={styles.urlInputBox}>
-              <Ionicons name="link-outline" size={16} color="#64748B" />
-              <TextInput
-                style={styles.urlInput}
-                placeholder="Nhập đường dẫn web (VD: https://...)"
-                placeholderTextColor="#64748B"
-                value={urlInput}
-                onChangeText={setUrlInput}
-                onSubmitEditing={() => handleOpenWebUrl()}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                returnKeyType="go"
-              />
-              {urlInput !== '' && (
-                <Pressable onPress={() => setUrlInput('')} hitSlop={8}>
-                  <Ionicons name="close-circle" size={16} color="#64748B" />
-                </Pressable>
-              )}
-            </View>
-
-            <Pressable onPress={() => handleOpenWebUrl()} style={styles.goBtn}>
-              <Text style={styles.goBtnText}>Mở</Text>
-            </Pressable>
-
-            <Pressable onPress={handleToggleBookmark} style={styles.iconSquareBtn}>
-              <Ionicons
-                name={
-                  bookmarks.includes(normalizeWebUrl(activeWebUrl || urlInput))
-                    ? 'star'
-                    : 'star-outline'
-                }
-                size={17}
-                color="#F59E0B"
-              />
-            </Pressable>
-          </View>
-
-          {/* Lối tắt đường dẫn web đã lưu */}
-          {bookmarks.length > 0 && (
-            <View style={{ maxHeight: 38 }}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.bookmarkRow}
-              >
-                {bookmarks.map((bm) => {
-                  const shortHost = bm.replace(/^https?:\/\//i, '').slice(0, 28);
-                  const isCurrent = activeWebUrl === bm;
-                  return (
-                    <Pressable
-                      key={bm}
-                      onPress={() => handleOpenWebUrl(bm)}
-                      style={[
-                        styles.bookmarkChip,
-                        isCurrent && styles.bookmarkChipActive,
-                      ]}
-                    >
-                      <Ionicons
-                        name="globe-outline"
-                        size={12}
-                        color={isCurrent ? '#38BDF8' : '#94A3B8'}
-                      />
-                      <Text
-                        style={[
-                          styles.bookmarkText,
-                          isCurrent && { color: '#F8FAFC' },
-                        ]}
-                      >
-                        {shortHost}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
-
-          {/* Nội dung WebView */}
-          {!activeWebUrl ? (
-            <ScrollView contentContainerStyle={styles.webEmptyContainer}>
-              <View style={styles.webEmptyCard}>
-                <View style={styles.webHeroIcon}>
-                  <Ionicons name="globe" size={32} color="#38BDF8" />
-                </View>
-                <Text style={styles.webEmptyTitle}>Mở trang web kiểm tra tài khoản</Text>
-                <Text style={styles.webEmptyDesc}>
-                  Dán đường dẫn trang web kiểm tra acc mà bạn đang sử dụng vào ô phía trên, tự
-                  đăng nhập tài khoản của bạn trên trang đó, rồi bấm{' '}
-                  <Text style={{ color: '#34D399', fontWeight: '800' }}>
-                    &quot;Quét skin từ trang này&quot;
-                  </Text>{' '}
-                  để app tự phân loại ảnh, đếm SSS / SS / Anime VIP và định giá.
-                </Text>
-
-                <View style={styles.webEmptyBtns}>
-                  <Pressable
-                    onPress={async () => {
-                      const clip = await Clipboard.getStringAsync();
-                      if (clip.trim()) {
-                        await handleOpenWebUrl(clip);
-                      } else {
-                        onToast('Clipboard đang trống');
-                      }
-                    }}
-                    style={styles.webPasteUrlBtn}
-                  >
-                    <Ionicons name="clipboard-outline" size={16} color="#0B1120" />
-                    <Text style={styles.webPasteUrlText}>Dán link từ Clipboard & Mở</Text>
-                  </Pressable>
-
-                  <Pressable
-                    onPress={() => setActiveTab('scan')}
-                    style={styles.switchScanBtn}
-                  >
-                    <Ionicons name="images-outline" size={16} color="#CBD5E1" />
-                    <Text style={styles.switchScanText}>
-                      Hoặc quét ảnh chụp màn hình game
-                    </Text>
-                  </Pressable>
-                </View>
-
-                <Text style={styles.webHintNote}>
-                  Mẹo: Nếu trang web dùng đăng nhập Google bị chặn trong khung trình duyệt nhúng,
-                  hãy bấm nút &quot;Safari&quot; ở thanh điều khiển bên dưới để đăng nhập qua
-                  Safari rồi copy kết quả sang tab Quét ảnh / Dán.
-                </Text>
-              </View>
-            </ScrollView>
-          ) : Platform.OS === 'web' ? (
-            <View style={styles.webEmptyContainer}>
-              <View style={styles.webEmptyCard}>
-                <Text style={styles.webEmptyTitle}>Đang chạy bản xem trước Web</Text>
-                <Text style={styles.webEmptyDesc}>
-                  WebView nội bộ hoạt động đầy đủ trên iPhone (.ipa). Hãy dùng tab Quét ảnh / Dán
-                  hoặc mở link bằng trình duyệt ngoài: {activeWebUrl}
-                </Text>
-                <Pressable onPress={handleOpenInSafari} style={styles.webPasteUrlBtn}>
-                  <Text style={styles.webPasteUrlText}>Mở đường dẫn trên trình duyệt</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : (
-            <View style={{ flex: 1 }}>
-              {webLoading && (
-                <View style={styles.webLoadingStrip}>
-                  <ActivityIndicator size="small" color="#38BDF8" />
-                  <Text style={styles.webLoadingText}>Đang tải trang web...</Text>
-                </View>
-              )}
-              <NativeWebView
-                ref={webViewRef}
-                source={{ uri: activeWebUrl }}
-                style={{ flex: 1, backgroundColor: '#0F172A' }}
-                userAgent={MOBILE_SAFARI_UA}
-                sharedCookiesEnabled
-                javaScriptEnabled
-                allowsBackForwardNavigationGestures
-                onLoadStart={() => setWebLoading(true)}
-                onLoadEnd={() => setWebLoading(false)}
-                onNavigationStateChange={(nav: WebViewNavigation) => {
-                  setCanGoBack(nav.canGoBack);
-                  setCanGoForward(nav.canGoForward);
-                  if (nav.url && nav.url.startsWith('http')) {
-                    setUrlInput(nav.url);
-                  }
-                }}
-                onMessage={(event: WebViewMessageEvent) => {
-                  try {
-                    const payload = JSON.parse(event.nativeEvent.data);
-                    if (payload?.type === 'SKIN_SCAN' && typeof payload.text === 'string') {
-                      processDetectedText(payload.text, 'Trang web', false);
-                    }
-                  } catch {
-                    // Ignore unrelated postMessage calls from third-party pages
-                  }
-                }}
-              />
-
-              {/* Thanh điều khiển Web + nút Quét skin từ trang đang mở */}
-              <View style={styles.webBottomBar}>
-                <Pressable
-                  onPress={() => webViewRef.current?.goBack()}
-                  disabled={!canGoBack}
-                  style={[styles.webNavBtn, !canGoBack && { opacity: 0.35 }]}
-                >
-                  <Ionicons name="arrow-back" size={18} color="#CBD5E1" />
-                </Pressable>
-                <Pressable
-                  onPress={() => webViewRef.current?.goForward()}
-                  disabled={!canGoForward}
-                  style={[styles.webNavBtn, !canGoForward && { opacity: 0.35 }]}
-                >
-                  <Ionicons name="arrow-forward" size={18} color="#CBD5E1" />
-                </Pressable>
-                <Pressable
-                  onPress={() => webViewRef.current?.reload()}
-                  style={styles.webNavBtn}
-                >
-                  <Ionicons name="refresh" size={18} color="#CBD5E1" />
-                </Pressable>
-                <Pressable onPress={handleOpenInSafari} style={styles.webSafariBtn}>
-                  <Ionicons name="compass-outline" size={16} color="#38BDF8" />
-                  <Text style={styles.webSafariText}>Safari</Text>
-                </Pressable>
-
-                <Pressable onPress={handleTriggerWebScan} style={styles.scanWebBtn}>
-                  <Ionicons name="sparkles" size={15} color="#0B1120" />
-                  <Text style={styles.scanWebText}>Quét skin trên trang</Text>
-                </Pressable>
-              </View>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* TAB 2: QUÉT ẢNH CHỤP MÀN HÌNH (OCR) & DÁN VĂN BẢN */}
+      {/* TAB 1: QUÉT ẢNH HÀNG LOẠT (TỐI ĐA 60 ẢNH) / DÁN TEXT / CHỌN THỦ CÔNG */}
       {activeTab === 'scan' && (
         <ScrollView contentContainerStyle={styles.scanScroll} keyboardShouldPersistTaps="handled">
-          {/* Khối 1: Quét ảnh chụp màn hình game */}
+          {/* Tên/Mã Acc hiển thị trên Web Check */}
+          <View style={styles.titleInputCard}>
+            <Ionicons name="pricetag-outline" size={16} color="#38BDF8" />
+            <TextInput
+              style={styles.titleInput}
+              placeholder="Tên / Mã Acc hiển thị trên Web Check (VD: Acc #775 V10)"
+              placeholderTextColor="#475569"
+              value={accountTitle}
+              onChangeText={setAccountTitle}
+            />
+          </View>
+
+          {/* Khối 1: Quét hàng loạt ảnh chụp kho trang phục trong game */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionTitleRow}>
               <Ionicons name="images-outline" size={20} color="#38BDF8" />
-              <Text style={styles.sectionTitle}>Quét ảnh chụp màn hình trong game</Text>
+              <Text style={styles.sectionTitle}>Quét toàn bộ ảnh kho skin trong game</Text>
             </View>
             <Text style={styles.sectionDesc}>
-              Chụp màn hình mục Trang phục / Bộ sưu tập trong Liên Quân (tối đa 12 ảnh cùng lúc).
-              App dùng Apple Vision nhận diện chữ ngay trên iPhone và đối chiếu với 1.130 skin.
+              Chọn tối đa <Text style={{ color: '#38BDF8', fontWeight: '800' }}>60 ảnh</Text> mỗi
+              đợt (có thể bấm quét nhiều đợt để cộng dồn đủ 100% skin). Hỗ trợ tự nhận diện cả tên
+              bị cắt dấu &quot;...&quot; và tổng skin trên hồ sơ.
             </Text>
 
             <Pressable
@@ -641,7 +347,7 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
               style={({ pressed }) => [
                 styles.primaryWideBtn,
                 pressed && { opacity: 0.88 },
-                ocrBusy && { opacity: 0.65 },
+                ocrBusy && { opacity: 0.7 },
               ]}
             >
               {ocrBusy ? (
@@ -650,27 +356,29 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                 <Ionicons name="scan" size={18} color="#0B1120" />
               )}
               <Text style={styles.primaryWideText}>
-                {ocrBusy ? 'Đang quét chữ trên ảnh...' : 'Chọn ảnh trang phục để quét tự động'}
+                {ocrBusy
+                  ? ocrProgressText || 'Đang quét chữ trên ảnh...'
+                  : 'Chọn ảnh kho trang phục (tối đa 60 ảnh)'}
               </Text>
             </Pressable>
           </View>
 
-          {/* Khối 2: Dán danh sách văn bản */}
+          {/* Khối 2: Dán danh sách skin (hỗ trợ viết tắt Liên Quân) */}
           <View style={styles.sectionCard}>
             <View style={styles.sectionTitleRow}>
               <Ionicons name="document-text-outline" size={20} color="#F59E0B" />
-              <Text style={styles.sectionTitle}>Dán danh sách skin từ bài bán / web</Text>
+              <Text style={styles.sectionTitle}>Dán danh sách skin (hỗ trợ viết tắt)</Text>
             </View>
             <Text style={styles.sectionDesc}>
-              Hỗ trợ danh sách xuống dòng, cách nhau bởi dấu phẩy hoặc trích từ kết quả web check.
-              Nếu có dòng &quot;Tổng: 245/1130&quot;, app cũng tự ghi nhận tổng số skin.
+              Tự hiểu tên viết tắt thông dụng (VD: Nak vệ thần, Vio vệ thần, Tulen gojo, Raz
+              saitama...). Nếu có dòng &quot;Tổng: 245/1130&quot;, app tự đối chiếu thiếu/đủ.
             </Text>
 
             <TextInput
               style={styles.pasteInput}
               multiline
               placeholder={
-                'Ví dụ:\nNakroth Thứ Nguyên Vệ Thần\nTulen Satoru Gojo\nLauriel Thứ Nguyên Vệ Thần\nTổng: 215/1130'
+                'Ví dụ:\nNak vệ thần, Tulen gojo, Lauriel vệ thần\nMurad Chí Tôn\nTổng: 215/1130'
               }
               placeholderTextColor="#475569"
               value={manualText}
@@ -695,17 +403,19 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                 style={styles.analyzeBtn}
               >
                 <Ionicons name="flash-outline" size={16} color="#0B1120" />
-                <Text style={styles.analyzeBtnText}>Phân tích & Định giá</Text>
+                <Text style={styles.analyzeBtnText}>Phân tích & Lên Web Check</Text>
               </Pressable>
             </View>
           </View>
 
-          {/* Khối 3: Chọn trực quan từ kho 1.130 skin */}
+          {/* Khối 3: Chọn trực quan từ kho 1.130+ skin */}
           <Pressable onPress={() => setPickerVisible(true)} style={styles.manualPickRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.manualPickTitle}>Hoặc chọn trực quan từ 1.130 trang phục</Text>
+              <Text style={styles.manualPickTitle}>
+                Chọn trực quan từ kho {catalog.length} trang phục
+              </Text>
               <Text style={styles.manualPickSub}>
-                Đang chọn sẵn: {checkedSkinIds.length} skin • Có nút cập nhật catalog từ Garena
+                Đang có: {checkedSkinIds.length} skin • Có nút cập nhật dữ liệu skin mới nhất
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color="#38BDF8" />
@@ -713,7 +423,7 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
         </ScrollView>
       )}
 
-      {/* TAB 3: KẾT QUẢ & ĐỊNH GIÁ MUA BÁN */}
+      {/* TAB 2: KẾT QUẢ DANH SÁCH SKIN TRỰC QUAN */}
       {activeTab === 'result' && (
         <View style={{ flex: 1 }}>
           <FlatList
@@ -728,38 +438,15 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                   summary={summary}
                   filterTier={filterTier}
                   onToggleTier={(t) => setFilterTier((p) => (p === t ? 'all' : t))}
-                  title="Kết quả kiểm tra tài khoản"
+                  title={accountTitle.trim() || 'Kết quả Check Skin Liên Quân'}
                 />
 
                 {lastScanNote !== '' && (
                   <Text style={styles.scanNoteText}>{lastScanNote}</Text>
                 )}
 
-                {/* Ô nhập tổng skin trên hồ sơ + Bảng định giá nhanh */}
-                <View style={styles.valuationCard}>
-                  <View style={styles.valTopRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.valTitle}>Ước tính định giá tài khoản</Text>
-                      <Text style={styles.valSellPrice}>
-                        {formatVndFromK(valuation.totalEstimatedK)}
-                      </Text>
-                      <Text style={styles.valBuyRange}>
-                        Gợi ý giá nhập (-35% ~ -22%):{' '}
-                        <Text style={{ color: '#34D399', fontWeight: '800' }}>
-                          {formatVndFromK(valuation.buyLowK)} – {formatVndFromK(valuation.buyHighK)}
-                        </Text>
-                      </Text>
-                    </View>
-
-                    <Pressable
-                      onPress={() => setShowRateEditor((p) => !p)}
-                      style={styles.rateEditBtn}
-                    >
-                      <Ionicons name="options-outline" size={15} color="#CBD5E1" />
-                      <Text style={styles.rateEditText}>Đơn giá</Text>
-                    </Pressable>
-                  </View>
-
+                {/* Đối chiếu tổng skin trên hồ sơ game */}
+                <View style={styles.profileCheckCard}>
                   <View style={styles.reportedRow}>
                     <Text style={styles.reportedLabel}>Tổng skin trên hồ sơ game:</Text>
                     <TextInput
@@ -771,59 +458,40 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                       onChangeText={(t) => setReportedTotalText(t.replace(/\D/g, ''))}
                     />
                   </View>
-
-                  {showRateEditor && (
-                    <View style={styles.rateGrid}>
-                      <RateInputCell
-                        label="SSS (K/skin)"
-                        value={rates.sssPriceK}
-                        color="#F59E0B"
-                        onChange={(v) => handleUpdateRate('sssPriceK', v)}
-                      />
-                      <RateInputCell
-                        label="Anime (K/skin)"
-                        value={rates.animePriceK}
-                        color="#EC4899"
-                        onChange={(v) => handleUpdateRate('animePriceK', v)}
-                      />
-                      <RateInputCell
-                        label="SS (K/skin)"
-                        value={rates.ssPriceK}
-                        color="#C084FC"
-                        onChange={(v) => handleUpdateRate('ssPriceK', v)}
-                      />
-                      <RateInputCell
-                        label="Thường (K)"
-                        value={rates.otherPriceK}
-                        color="#94A3B8"
-                        onChange={(v) => handleUpdateRate('otherPriceK', v)}
-                      />
-                    </View>
+                  {missingCount > 0 && (
+                    <Text style={styles.missingHintText}>
+                      Đã nhận diện {summary.ownedCount}/{parsedReportedTotal} skin (còn thiếu{' '}
+                      {missingCount} skin — bạn có thể quét thêm ảnh hoặc chọn bổ sung).
+                    </Text>
                   )}
 
-                  <View style={styles.valActionsRow}>
-                    <Pressable onPress={handleCopyValuationReport} style={styles.copyReportBtn}>
+                  <View style={styles.actionRow}>
+                    <Pressable onPress={handleCopySkinReport} style={styles.copyReportBtn}>
                       <Ionicons name="copy-outline" size={15} color="#0B1120" />
-                      <Text style={styles.copyReportText}>Copy báo giá</Text>
+                      <Text style={styles.copyReportText}>Copy gửi khách</Text>
                     </Pressable>
-
-                    <Pressable onPress={() => setPickerVisible(true)} style={styles.addMoreBtn}>
-                      <Ionicons name="add-circle-outline" size={15} color="#38BDF8" />
-                      <Text style={styles.addMoreText}>Chọn thêm</Text>
+                    <Pressable
+                      onPress={() => setActiveTab('web_preview')}
+                      style={styles.openWebPreviewBtn}
+                    >
+                      <Ionicons name="globe-outline" size={15} color="#38BDF8" />
+                      <Text style={styles.openWebPreviewText}>Xem Web Check</Text>
                     </Pressable>
-
-                    <Pressable onPress={handleResetSession} style={styles.resetBtn}>
-                      <Ionicons name="trash-outline" size={15} color="#F87171" />
+                    <Pressable
+                      onPress={() => setPickerVisible(true)}
+                      style={styles.addMoreBtn}
+                    >
+                      <Ionicons name="add" size={16} color="#34D399" />
+                      <Text style={styles.addMoreText}>Thêm</Text>
                     </Pressable>
                   </View>
                 </View>
 
-                {/* Tìm kiếm & Lọc bậc skin trong kết quả */}
                 <View style={styles.resultSearchWrap}>
                   <Ionicons name="search-outline" size={16} color="#64748B" />
                   <TextInput
                     style={styles.resultSearchInput}
-                    placeholder="Tìm trong kết quả đã quét..."
+                    placeholder="Tìm skin hoặc tướng trong kết quả..."
                     placeholderTextColor="#64748B"
                     value={resultSearch}
                     onChangeText={setResultSearch}
@@ -836,7 +504,6 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                   filterTier={filterTier}
                   onSelectTier={setFilterTier}
                 />
-                <View style={{ height: 6 }} />
               </View>
             }
             renderItem={({ item }) => (
@@ -853,28 +520,73 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
                 <Ionicons name="shirt-outline" size={38} color="#475569" />
                 <Text style={styles.emptyTitle}>
                   {summary.ownedCount === 0
-                    ? 'Chưa có trang phục nào trong phiên kiểm tra này'
-                    : 'Không có trang phục khớp bộ lọc'}
+                    ? 'Chưa có trang phục nào được quét hoặc chọn'
+                    : 'Không có trang phục thuộc nhóm đang lọc'}
                 </Text>
                 {summary.ownedCount === 0 && (
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <Pressable
-                      onPress={() => setActiveTab('web')}
-                      style={styles.emptyCtaBtn}
-                    >
-                      <Text style={styles.emptyCtaText}>Mở Web Check</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => setActiveTab('scan')}
-                      style={styles.emptySecondaryBtn}
-                    >
-                      <Text style={styles.emptySecondaryText}>Quét ảnh / Dán</Text>
-                    </Pressable>
-                  </View>
+                  <Pressable
+                    onPress={() => setActiveTab('scan')}
+                    style={styles.goScanBtn}
+                  >
+                    <Ionicons name="scan-outline" size={16} color="#0B1120" />
+                    <Text style={styles.goScanText}>Quay lại Quét ảnh / Chọn skin</Text>
+                  </Pressable>
                 )}
               </View>
             }
           />
+        </View>
+      )}
+
+      {/* TAB 3: TRANG WEB CHECK SKIN LIÊN QUÂN NỘI BỘ (HTML 3 CỘT ĐẸP ĐỂ CHỤP ẢNH / CHIA SẺ) */}
+      {activeTab === 'web_preview' && (
+        <View style={{ flex: 1 }}>
+          <View style={styles.webPreviewBar}>
+            <Text style={styles.webPreviewInfo} numberOfLines={1}>
+              Trang Web Check nội bộ • {summary.displayTotal} skin (lưới 3 cột)
+            </Text>
+            <Pressable
+              disabled={exportingHtml}
+              onPress={handleExportHtmlWebCheck}
+              style={styles.exportHtmlBtn}
+            >
+              {exportingHtml ? (
+                <ActivityIndicator size="small" color="#0B1120" />
+              ) : (
+                <>
+                  <Ionicons name="share-outline" size={14} color="#0B1120" />
+                  <Text style={styles.exportHtmlText}>Xuất HTML</Text>
+                </>
+              )}
+            </Pressable>
+          </View>
+
+          {summary.ownedSkins.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="globe-outline" size={40} color="#475569" />
+              <Text style={styles.emptyTitle}>
+                Hãy quét ảnh hoặc chọn skin ở tab &quot;Quét &amp; Nhập&quot; để dựng trang Web
+                Check tự động
+              </Text>
+              <Pressable onPress={() => setActiveTab('scan')} style={styles.goScanBtn}>
+                <Ionicons name="scan-outline" size={16} color="#0B1120" />
+                <Text style={styles.goScanText}>Đi tới Quét &amp; Nhập</Text>
+              </Pressable>
+            </View>
+          ) : Platform.OS === 'web' ? (
+            <View style={styles.emptyBox}>
+              <Text style={styles.emptyTitle}>
+                Trang Web Check HTML đã sẵn sàng ({summary.displayTotal} skin). Bấm &quot;Xuất
+                HTML&quot; phía trên để mở trên trình duyệt!
+              </Text>
+            </View>
+          ) : (
+            <NativeWebView
+              originWhitelist={['*']}
+              source={{ html: webCheckHtml }}
+              style={{ flex: 1, backgroundColor: '#0B1120' }}
+            />
+          )}
         </View>
       )}
 
@@ -885,7 +597,6 @@ export const SkinCheckerScreen: React.FC<SkinCheckerScreenProps> = ({
         onClose={() => setPickerVisible(false)}
         onConfirm={(ids) => {
           setCheckedSkinIds(ids);
-          setPickerVisible(false);
           setActiveTab('result');
         }}
         onRefreshCatalog={onRefreshSkinCatalog}
@@ -907,28 +618,11 @@ const CheckerTabBtn: React.FC<{
     onPress={onPress}
     style={[styles.tabBtn, active && styles.tabBtnActive]}
   >
-    <Ionicons name={icon} size={15} color={active ? '#F59E0B' : '#64748B'} />
+    <Ionicons name={icon} size={15} color={active ? '#38BDF8' : '#64748B'} />
     <Text style={[styles.tabBtnText, active && styles.tabBtnTextActive]} numberOfLines={1}>
       {label}
     </Text>
   </Pressable>
-);
-
-const RateInputCell: React.FC<{
-  label: string;
-  value: number;
-  color: string;
-  onChange: (val: string) => void;
-}> = ({ label, value, color, onChange }) => (
-  <View style={styles.rateCell}>
-    <Text style={[styles.rateLabel, { color }]}>{label}</Text>
-    <TextInput
-      style={styles.rateInput}
-      keyboardType="number-pad"
-      value={String(value)}
-      onChangeText={onChange}
-    />
-  </View>
 );
 
 const styles = StyleSheet.create({
@@ -948,7 +642,7 @@ const styles = StyleSheet.create({
   backBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minWidth: 64,
+    minWidth: 62,
   },
   backText: {
     color: '#38BDF8',
@@ -957,35 +651,30 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     color: '#F8FAFC',
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '900',
   },
   headerSub: {
     color: '#64748B',
     fontSize: 11,
-    fontWeight: '600',
   },
-  saveVaultBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#F59E0B',
-    paddingHorizontal: 11,
-    paddingVertical: 8,
+  resetTopBtn: {
+    width: 36,
+    height: 36,
     borderRadius: 10,
-  },
-  saveVaultText: {
-    color: '#0B1120',
-    fontSize: 12,
-    fontWeight: '800',
+    backgroundColor: '#131C31',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   tabBar: {
     flexDirection: 'row',
     marginHorizontal: 14,
-    marginBottom: 8,
+    marginBottom: 10,
     backgroundColor: '#131C31',
     borderRadius: 12,
-    padding: 3,
+    padding: 4,
     borderWidth: 1,
     borderColor: '#1E293B',
     gap: 4,
@@ -996,7 +685,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 9,
   },
   tabBtnActive: {
@@ -1011,227 +700,34 @@ const styles = StyleSheet.create({
     color: '#F8FAFC',
     fontWeight: '800',
   },
-  urlBarWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    gap: 7,
-    marginBottom: 6,
+  scanScroll: {
+    padding: 14,
+    paddingBottom: 42,
+    gap: 12,
   },
-  urlInputBox: {
-    flex: 1,
+  titleInputCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
     backgroundColor: '#131C31',
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#1E293B',
-    borderRadius: 11,
-    paddingHorizontal: 10,
-    height: 40,
-    gap: 6,
+    paddingHorizontal: 12,
+    height: 44,
   },
-  urlInput: {
+  titleInput: {
     flex: 1,
     color: '#F8FAFC',
     fontSize: 13,
     height: '100%',
-  },
-  goBtn: {
-    backgroundColor: '#38BDF8',
-    height: 40,
-    paddingHorizontal: 14,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  goBtnText: {
-    color: '#0B1120',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  iconSquareBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 11,
-    backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bookmarkRow: {
-    paddingHorizontal: 14,
-    paddingBottom: 6,
-    gap: 7,
-    alignItems: 'center',
-  },
-  bookmarkChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  bookmarkChipActive: {
-    borderColor: '#38BDF8',
-    backgroundColor: '#1E293B',
-  },
-  bookmarkText: {
-    color: '#94A3B8',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  webEmptyContainer: {
-    padding: 16,
-    paddingTop: 22,
-  },
-  webEmptyCard: {
-    backgroundColor: '#131C31',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    padding: 20,
-    alignItems: 'center',
-  },
-  webHeroIcon: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: 'rgba(56, 189, 248, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  webEmptyTitle: {
-    color: '#F8FAFC',
-    fontSize: 17,
-    fontWeight: '800',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  webEmptyDesc: {
-    color: '#94A3B8',
-    fontSize: 13,
-    lineHeight: 20,
-    textAlign: 'center',
-    marginBottom: 18,
-  },
-  webEmptyBtns: {
-    width: '100%',
-    gap: 10,
-    marginBottom: 14,
-  },
-  webPasteUrlBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    backgroundColor: '#38BDF8',
-    paddingVertical: 13,
-    borderRadius: 12,
-  },
-  webPasteUrlText: {
-    color: '#0B1120',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  switchScanBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    backgroundColor: '#1E293B',
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  switchScanText: {
-    color: '#E2E8F0',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  webHintNote: {
-    color: '#64748B',
-    fontSize: 11,
-    lineHeight: 16,
-    textAlign: 'center',
-  },
-  webLoadingStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 6,
-    backgroundColor: '#0F172A',
-  },
-  webLoadingText: {
-    color: '#94A3B8',
-    fontSize: 12,
-  },
-  webBottomBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    backgroundColor: '#0F172A',
-    borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-    gap: 6,
-  },
-  webNavBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 9,
-    backgroundColor: '#131C31',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  webSafariBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    height: 36,
-    paddingHorizontal: 10,
-    borderRadius: 9,
-    backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E3A5F',
-  },
-  webSafariText: {
-    color: '#38BDF8',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  scanWebBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    height: 36,
-    borderRadius: 9,
-    backgroundColor: '#34D399',
-    paddingHorizontal: 10,
-  },
-  scanWebText: {
-    color: '#0B1120',
-    fontSize: 12,
-    fontWeight: '900',
-  },
-  scanScroll: {
-    padding: 14,
-    paddingBottom: 42,
-    gap: 14,
   },
   sectionCard: {
     backgroundColor: '#131C31',
     borderRadius: 16,
     borderWidth: 1,
     borderColor: '#1E293B',
-    padding: 16,
+    padding: 14,
   },
   sectionTitleRow: {
     flexDirection: 'row',
@@ -1261,7 +757,7 @@ const styles = StyleSheet.create({
   },
   primaryWideText: {
     color: '#0B1120',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
   },
   pasteInput: {
@@ -1272,15 +768,14 @@ const styles = StyleSheet.create({
     padding: 12,
     color: '#F8FAFC',
     fontSize: 13,
-    minHeight: 118,
+    minHeight: 105,
     marginBottom: 10,
   },
   pasteActionRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 8,
   },
   clipBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1288,16 +783,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#0B1120',
     borderWidth: 1,
     borderColor: '#1E3A5F',
+    paddingHorizontal: 12,
     paddingVertical: 11,
     borderRadius: 11,
   },
   clipBtnText: {
     color: '#38BDF8',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   analyzeBtn: {
-    flex: 1.3,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1308,7 +804,7 @@ const styles = StyleSheet.create({
   },
   analyzeBtnText: {
     color: '#0B1120',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '800',
   },
   manualPickRow: {
@@ -1316,132 +812,80 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E293B',
     borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
     padding: 14,
   },
   manualPickTitle: {
     color: '#F8FAFC',
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '800',
+    marginBottom: 2,
   },
   manualPickSub: {
-    color: '#64748B',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  scanNoteText: {
-    color: '#34D399',
-    fontSize: 12,
-    fontWeight: '600',
-    marginHorizontal: 14,
-    marginBottom: 8,
-  },
-  valuationCard: {
-    marginHorizontal: 14,
-    marginBottom: 10,
-    backgroundColor: '#131C31',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.35)',
-    padding: 14,
-  },
-  valTopRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    marginBottom: 10,
-  },
-  valTitle: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  valSellPrice: {
-    color: '#F59E0B',
-    fontSize: 22,
-    fontWeight: '900',
-    marginVertical: 2,
-    fontVariant: ['tabular-nums'],
-  },
-  valBuyRange: {
     color: '#94A3B8',
     fontSize: 12,
   },
-  rateEditBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#0B1120',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 9,
+  gridContent: {
+    paddingBottom: 42,
   },
-  rateEditText: {
-    color: '#CBD5E1',
+  gridRow: {
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  scanNoteText: {
+    color: '#34D399',
     fontSize: 11,
     fontWeight: '700',
+    marginHorizontal: 16,
+    marginBottom: 8,
+  },
+  profileCheckCard: {
+    marginHorizontal: 14,
+    marginBottom: 10,
+    backgroundColor: '#131C31',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 12,
+    gap: 8,
   },
   reportedRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-    marginBottom: 10,
   },
   reportedLabel: {
-    color: '#94A3B8',
+    color: '#CBD5E1',
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   reportedInput: {
-    width: 86,
-    height: 34,
+    width: 84,
     backgroundColor: '#0B1120',
     borderWidth: 1,
     borderColor: '#1E293B',
-    borderRadius: 8,
-    color: '#F8FAFC',
-    fontSize: 13,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    color: '#38BDF8',
+    fontSize: 14,
     fontWeight: '800',
     textAlign: 'center',
   },
-  rateGrid: {
+  missingHintText: {
+    color: '#FBBF24',
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  actionRow: {
     flexDirection: 'row',
     gap: 7,
-    marginBottom: 10,
-  },
-  rateCell: {
-    flex: 1,
-    backgroundColor: '#0B1120',
-    borderRadius: 9,
-    padding: 7,
-    borderWidth: 1,
-    borderColor: '#1E293B',
-  },
-  rateLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    marginBottom: 4,
-  },
-  rateInput: {
-    color: '#F8FAFC',
-    fontSize: 13,
-    fontWeight: '800',
-    padding: 0,
-  },
-  valActionsRow: {
-    flexDirection: 'row',
-    gap: 8,
   },
   copyReportBtn: {
-    flex: 1.3,
+    flex: 1.2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1455,44 +899,52 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
-  addMoreBtn: {
-    flex: 1,
+  openWebPreviewBtn: {
+    flex: 1.2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    backgroundColor: '#0B1120',
+    backgroundColor: 'rgba(56, 189, 248, 0.12)',
     borderWidth: 1,
-    borderColor: '#1E3A5F',
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  openWebPreviewText: {
+    color: '#38BDF8',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  addMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+    paddingHorizontal: 11,
     paddingVertical: 10,
     borderRadius: 10,
   },
   addMoreText: {
-    color: '#38BDF8',
+    color: '#34D399',
     fontSize: 12,
-    fontWeight: '700',
-  },
-  resetBtn: {
-    width: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(248, 113, 113, 0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(248, 113, 113, 0.35)',
-    borderRadius: 10,
+    fontWeight: '800',
   },
   resultSearchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
+    marginHorizontal: 14,
+    marginBottom: 4,
     backgroundColor: '#131C31',
     borderWidth: 1,
     borderColor: '#1E293B',
     borderRadius: 11,
-    marginHorizontal: 14,
     paddingHorizontal: 10,
     height: 38,
     gap: 7,
-    marginBottom: 4,
   },
   resultSearchInput: {
     flex: 1,
@@ -1500,46 +952,62 @@ const styles = StyleSheet.create({
     fontSize: 13,
     height: '100%',
   },
-  gridContent: {
-    paddingBottom: 42,
-  },
-  gridRow: {
+  webPreviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: '#0F172A',
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
     gap: 10,
+  },
+  webPreviewInfo: {
+    flex: 1,
+    color: '#94A3B8',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  exportHtmlBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#10B981',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  exportHtmlText: {
+    color: '#0B1120',
+    fontSize: 12,
+    fontWeight: '800',
   },
   emptyBox: {
     alignItems: 'center',
-    paddingVertical: 42,
-    paddingHorizontal: 20,
+    justifyContent: 'center',
+    paddingVertical: 48,
+    paddingHorizontal: 24,
     gap: 12,
   },
   emptyTitle: {
     color: '#94A3B8',
-    fontSize: 14,
+    fontSize: 13,
     textAlign: 'center',
+    lineHeight: 20,
   },
-  emptyCtaBtn: {
+  goScanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     backgroundColor: '#38BDF8',
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderRadius: 11,
   },
-  emptyCtaText: {
+  goScanText: {
     color: '#0B1120',
     fontSize: 13,
     fontWeight: '800',
-  },
-  emptySecondaryBtn: {
-    backgroundColor: '#131C31',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderRadius: 11,
-  },
-  emptySecondaryText: {
-    color: '#F8FAFC',
-    fontSize: 13,
-    fontWeight: '700',
   },
 });

@@ -52,9 +52,11 @@ export interface GameAccount {
   email: string;
   /** Secret Key 2FA / AU Nếu Có (Base32 hoặc link otpauth://) */
   authenticatorSecret: string;
-  /** Danh sách ID trang phục hiện có của tài khoản Liên Quân */
+  /** Danh sách ảnh chụp tài khoản (tên tệp cục bộ hoặc URI) do người dùng tải lên */
+  photoUris?: string[];
+  /** Danh sách ID trang phục hiện có (tương thích ngược dữ liệu cũ) */
   ownedSkinIds?: string[];
-  /** Tổng số skin hiển thị trên hồ sơ (tùy chọn nếu người dùng chỉ tick các skin VIP) */
+  /** Tổng số skin hiển thị trên hồ sơ (tương thích ngược dữ liệu cũ) */
   reportedTotalSkins?: number;
   /** Tình trạng đã bán: true = Đã bán, false = Chưa bán */
   isSold: boolean;

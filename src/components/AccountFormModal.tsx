@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -13,12 +14,15 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { summarizeAccountSkins } from '../services/skinCatalogService';
+import {
+  deletePersistedAccountPhoto,
+  pickAndPersistAccountPhotos,
+  resolveAccountPhotoUri,
+} from '../services/photoStorage';
 import {
   AccountDraft,
   GAME_LABELS,
   GameAccount,
-  GameSkinItem,
   GameType,
   PhoneNumberRecord,
 } from '../types/account';
@@ -32,7 +36,6 @@ import {
 } from '../utils/phoneParser';
 import { parseSmartAccountText } from '../utils/smartPaste';
 import { generateTotp } from '../utils/totp';
-import { SkinPickerModal } from './SkinPickerModal';
 
 interface AccountFormModalProps {
   visible: boolean;
@@ -41,13 +44,10 @@ interface AccountFormModalProps {
   phones?: PhoneNumberRecord[];
   editingAccount: GameAccount | null;
   initialBatchMode?: boolean;
-  prefillSkinDraft?: { ownedSkinIds: string[]; reportedTotalSkins?: number } | null;
-  skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
   onSave: (draft: AccountDraft, existingId?: string) => void;
   onSaveBatch: (drafts: AccountDraft[]) => void;
-  onRefreshSkinCatalog: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -58,13 +58,10 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   phones = [],
   editingAccount,
   initialBatchMode = false,
-  prefillSkinDraft,
-  skinCatalog,
   nowMs,
   onClose,
   onSave,
   onSaveBatch,
-  onRefreshSkinCatalog,
   onToast,
 }) => {
   const [entryMode, setEntryMode] = useState<'single' | 'batch'>('single');
@@ -83,9 +80,8 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
   const [installmentNote, setInstallmentNote] = useState('');
   const [email, setEmail] = useState('');
   const [authenticatorSecret, setAuthenticatorSecret] = useState('');
-  const [ownedSkinIds, setOwnedSkinIds] = useState<string[]>([]);
-  const [reportedTotalSkinsText, setReportedTotalSkinsText] = useState('');
-  const [skinPickerVisible, setSkinPickerVisible] = useState(false);
+  const [photoUris, setPhotoUris] = useState<string[]>([]);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [isSold, setIsSold] = useState(false);
 
   const [showPassword, setShowPassword] = useState(false);
@@ -115,10 +111,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setInstallmentNote(editingAccount.installmentNote || '');
       setEmail(editingAccount.email);
       setAuthenticatorSecret(editingAccount.authenticatorSecret);
-      setOwnedSkinIds(editingAccount.ownedSkinIds || []);
-      setReportedTotalSkinsText(
-        editingAccount.reportedTotalSkins ? String(editingAccount.reportedTotalSkins) : ''
-      );
+      setPhotoUris(editingAccount.photoUris || []);
       setIsSold(editingAccount.isSold);
     } else {
       setEntryMode(initialBatchMode ? 'batch' : 'single');
@@ -136,16 +129,13 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       setInstallmentNote('');
       setEmail('');
       setAuthenticatorSecret('');
-      setOwnedSkinIds(prefillSkinDraft?.ownedSkinIds || []);
-      setReportedTotalSkinsText(
-        prefillSkinDraft?.reportedTotalSkins ? String(prefillSkinDraft.reportedTotalSkins) : ''
-      );
+      setPhotoUris([]);
       setIsSold(false);
     }
     setShowSmartBox(false);
     setSmartRawText('');
     setErrorMsg('');
-  }, [editingAccount, initialBatchMode, prefillSkinDraft, activeGame, visible]);
+  }, [editingAccount, initialBatchMode, activeGame, visible]);
 
   // Kiểm tra trùng STT trong cùng 1 game để cảnh báo sớm tránh tìm nhầm
   const parsedSttNum = parseInt(sttText.trim(), 10);
@@ -263,8 +253,6 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       : parsedPhone.phoneChangeDate;
     const finalHolder = phoneHolder.trim() || parsedPhone.phoneHolder || '';
 
-    const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
-
     onSave(
       {
         game,
@@ -278,16 +266,27 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
         installmentNote: installmentNote.trim() || undefined,
         email: email.trim(),
         authenticatorSecret: authenticatorSecret.trim(),
-        ownedSkinIds: game === 'lienquan' ? ownedSkinIds : [],
-        reportedTotalSkins:
-          game === 'lienquan' && Number.isFinite(parsedReported) && parsedReported > 0
-            ? parsedReported
-            : undefined,
+        photoUris,
         isSold,
       },
       editingAccount?.id
     );
     onClose();
+  };
+
+  const handleAddFormPhotos = async () => {
+    try {
+      setUploadingPhotos(true);
+      const added = await pickAndPersistAccountPhotos(20);
+      if (added.length > 0) {
+        setPhotoUris((prev) => [...prev, ...added]);
+        onToast(`Đã thêm ${added.length} ảnh Acc`);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Không thể chọn ảnh Acc');
+    } finally {
+      setUploadingPhotos(false);
+    }
   };
 
   // Thống kê số acc đang lưu theo từng SĐT theo thời gian thực để gợi ý SIM < 3 acc
@@ -318,15 +317,6 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
       .sort((a, b) => a.count - b.count)
       .slice(0, 12);
   }, [phones, phoneUsageMap]);
-
-  const skinSummary = useMemo(() => {
-    const parsedReported = parseInt(reportedTotalSkinsText.trim(), 10);
-    return summarizeAccountSkins(
-      ownedSkinIds,
-      skinCatalog,
-      Number.isFinite(parsedReported) ? parsedReported : undefined
-    );
-  }, [ownedSkinIds, skinCatalog, reportedTotalSkinsText]);
 
   const livePhoneSplit = parseRichPhoneField(phone);
   const currentNormPhone = livePhoneSplit.phone ? normalizePhoneDigits(livePhoneSplit.phone) : '';
@@ -913,37 +903,77 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </View>
           )}
 
-          {/* Kho Trang Phục Liên Quân (Chỉ hiện khi chọn Liên Quân Mobile) */}
-          {game === 'lienquan' && (
-            <View style={styles.skinSectionCard}>
-              <View style={styles.skinSectionTop}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.skinSectionTitle}>Kho Trang Phục (Skin)</Text>
-                  <Text style={styles.skinSectionSub}>
-                    Tổng: {skinSummary.displayTotal}/{skinSummary.totalGameSkins} • SSS:{' '}
-                    {skinSummary.sssCount} • SS: {skinSummary.ssCount} • Anime:{' '}
-                    {skinSummary.animeVipCount}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => setSkinPickerVisible(true)}
-                  style={styles.openSkinPickerBtn}
-                >
-                  <Ionicons name="shirt-outline" size={16} color="#0B1120" />
-                  <Text style={styles.openSkinPickerText}>Chọn Skin</Text>
-                </Pressable>
+          {/* Ảnh Acc (Tải ảnh từ thư viện lên) */}
+          <View style={styles.skinSectionCard}>
+            <View style={styles.skinSectionTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.skinSectionTitle}>Ảnh Acc ({photoUris.length})</Text>
+                <Text style={styles.skinSectionSub}>
+                  Tải ảnh chụp tài khoản, tướng / skin để lưu kèm acc này
+                </Text>
               </View>
-
-              <TextInput
-                style={styles.reportedSkinInput}
-                placeholder="Tổng số skin trên hồ sơ (tùy chọn nếu chỉ tick skin VIP)"
-                placeholderTextColor="#475569"
-                keyboardType="number-pad"
-                value={reportedTotalSkinsText}
-                onChangeText={(t) => setReportedTotalSkinsText(t.replace(/[^\d]/g, ''))}
-              />
+              <Pressable
+                disabled={uploadingPhotos}
+                onPress={handleAddFormPhotos}
+                style={styles.openSkinPickerBtn}
+              >
+                <Ionicons name="images-outline" size={16} color="#0B1120" />
+                <Text style={styles.openSkinPickerText}>
+                  {uploadingPhotos ? 'Đang tải...' : 'Tải ảnh'}
+                </Text>
+              </Pressable>
             </View>
-          )}
+
+            {photoUris.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingTop: 4 }}
+              >
+                {photoUris.map((ref, idx) => (
+                  <View
+                    key={`${ref}_${idx}`}
+                    style={{
+                      width: 68,
+                      height: 68,
+                      borderRadius: 10,
+                      overflow: 'hidden',
+                      backgroundColor: '#0F172A',
+                      borderWidth: 1,
+                      borderColor: '#1E293B',
+                      position: 'relative',
+                    }}
+                  >
+                    <Image
+                      source={{ uri: resolveAccountPhotoUri(ref) }}
+                      style={{ width: '100%', height: '100%' }}
+                      resizeMode="cover"
+                    />
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => {
+                        deletePersistedAccountPhoto(ref);
+                        setPhotoUris((prev) => prev.filter((_, i) => i !== idx));
+                      }}
+                      style={{
+                        position: 'absolute',
+                        top: 3,
+                        right: 3,
+                        width: 20,
+                        height: 20,
+                        borderRadius: 10,
+                        backgroundColor: 'rgba(15, 23, 42, 0.85)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Ionicons name="close" size={12} color="#F87171" />
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+          </View>
 
           {/* 5. Tình trạng đã bán */}
           <View style={styles.soldToggleCard}>
@@ -980,16 +1010,6 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
             </>
           )}
         </ScrollView>
-
-        <SkinPickerModal
-          visible={skinPickerVisible}
-          catalog={skinCatalog}
-          initialSelectedIds={ownedSkinIds}
-          onClose={() => setSkinPickerVisible(false)}
-          onConfirm={(ids) => setOwnedSkinIds(ids)}
-          onRefreshCatalog={onRefreshSkinCatalog}
-          onToast={onToast}
-        />
       </KeyboardAvoidingView>
     </Modal>
   );

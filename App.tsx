@@ -94,10 +94,6 @@ function VaultApp() {
   const [vaultExcelModalVisible, setVaultExcelModalVisible] = useState(false);
   const [vaultGoogleUrl, setVaultGoogleUrl] = useState('');
   const [vaultExcelBusy, setVaultExcelBusy] = useState(false);
-  const [prefillSkinDraft, setPrefillSkinDraft] = useState<{
-    ownedSkinIds: string[];
-    reportedTotalSkins?: number;
-  } | null>(null);
 
   // Bộ lọc & sắp xếp theo STT từ thấp nhất đến cao nhất (mặc định stt_asc)
   const [searchQuery, setSearchQuery] = useState('');
@@ -308,7 +304,6 @@ function VaultApp() {
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
-    setPrefillSkinDraft(null);
     await persistAccountsWithAutoBackup(updated);
   };
 
@@ -345,7 +340,6 @@ function VaultApp() {
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
-    setPrefillSkinDraft(null);
     await persistAccountsWithAutoBackup(updated);
     showToast(`Đã nhập ${newRecords.length} tài khoản không xung đột!`);
   };
@@ -398,7 +392,6 @@ function VaultApp() {
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
-    setPrefillSkinDraft(null);
     await persistAccountsWithAutoBackup(updated);
   };
 
@@ -411,12 +404,12 @@ function VaultApp() {
     showToast('Đã xóa tài khoản');
   };
 
-  const handleUpdateAccountSkins = async (id: string, skinIds: string[]) => {
+  const handleUpdateAccountPhotos = async (id: string, photoUris: string[]) => {
     const updated = accounts.map((acc) =>
-      acc.id === id ? { ...acc, ownedSkinIds: skinIds, updatedAt: Date.now() } : acc
+      acc.id === id ? { ...acc, photoUris, updatedAt: Date.now() } : acc
     );
     await persistAccountsWithAutoBackup(updated);
-    showToast(`Đã lưu ${skinIds.length} trang phục cho tài khoản`);
+    showToast(`Đã cập nhật Ảnh Acc (${photoUris.length} ảnh)`);
   };
 
   const handleRefreshSkinCatalog = async () => {
@@ -766,18 +759,7 @@ function VaultApp() {
       ) : skinCheckerActive ? (
         <SkinCheckerScreen
           catalog={skinCatalog}
-          settings={settings}
-          onUpdateSettings={handleUpdateSettings}
           onRefreshSkinCatalog={handleRefreshSkinCatalog}
-          onSaveToVault={(ownedSkinIds, reportedTotalSkins) => {
-            setSkinCheckerActive(false);
-            setActiveGame('lienquan');
-            setFormTargetGame('lienquan');
-            setEditingAccount(null);
-            setFormInitialBatchMode(false);
-            setPrefillSkinDraft({ ownedSkinIds, reportedTotalSkins });
-            setFormVisible(true);
-          }}
           onBack={() => setSkinCheckerActive(false)}
           onToast={showToast}
         />
@@ -802,7 +784,6 @@ function VaultApp() {
             setFormTargetGame(game);
             setEditingAccount(null);
             setFormInitialBatchMode(false);
-            setPrefillSkinDraft(null);
             setFormVisible(true);
           }}
           onOpenSkinChecker={() => setSkinCheckerActive(true)}
@@ -845,14 +826,12 @@ function VaultApp() {
             </View>
 
             <View style={styles.headerActions}>
-              {activeGame === 'lienquan' && (
-                <Pressable
-                  onPress={() => setSkinCheckerActive(true)}
-                  style={styles.iconActionBtn}
-                >
-                  <Ionicons name="sparkles-outline" size={18} color="#38BDF8" />
-                </Pressable>
-              )}
+              <Pressable
+                onPress={() => setSkinCheckerActive(true)}
+                style={styles.iconActionBtn}
+              >
+                <Ionicons name="globe-outline" size={18} color="#38BDF8" />
+              </Pressable>
               <Pressable
                 onPress={openVaultExcelModal}
                 style={styles.iconActionBtn}
@@ -864,7 +843,6 @@ function VaultApp() {
                   setFormTargetGame(activeGame);
                   setEditingAccount(null);
                   setFormInitialBatchMode(true);
-                  setPrefillSkinDraft(null);
                   setFormVisible(true);
                 }}
                 style={styles.iconActionBtn}
@@ -883,7 +861,6 @@ function VaultApp() {
                   setFormTargetGame(activeGame);
                   setEditingAccount(null);
                   setFormInitialBatchMode(false);
-                  setPrefillSkinDraft(null);
                   setFormVisible(true);
                 }}
                 style={({ pressed }) => [
@@ -966,7 +943,6 @@ function VaultApp() {
             renderItem={({ item }) => (
               <AccountCard
                 account={item}
-                skinCatalog={skinCatalog}
                 phoneCountsMap={phoneCountsMap}
                 nowMs={nowMs}
                 onPress={() => setSelectedAccountId(item.id)}
@@ -978,7 +954,7 @@ function VaultApp() {
               <View style={styles.emptyState}>
                 <View style={styles.emptyIconWrap}>
                   <Ionicons
-                    name={activeGame === 'lienquan' ? 'shield-half-outline' : 'flame-outline'}
+                    name="shield-half-outline"
                     size={36}
                     color={activeGameTheme?.accent || '#38BDF8'}
                   />
@@ -1035,7 +1011,6 @@ function VaultApp() {
         allAccounts={accounts}
         phones={phones}
         visible={selectedAccount !== null}
-        skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => setSelectedAccountId(null)}
         onEdit={(acc) => {
@@ -1047,8 +1022,7 @@ function VaultApp() {
         }}
         onDelete={handleDeleteAccount}
         onToggleSold={handleToggleSold}
-        onUpdateAccountSkins={handleUpdateAccountSkins}
-        onRefreshSkinCatalog={handleRefreshSkinCatalog}
+        onUpdateAccountPhotos={handleUpdateAccountPhotos}
         onCopyText={handleCopyText}
         onToast={showToast}
       />
@@ -1061,18 +1035,14 @@ function VaultApp() {
         phones={phones}
         editingAccount={editingAccount}
         initialBatchMode={formInitialBatchMode}
-        prefillSkinDraft={prefillSkinDraft}
-        skinCatalog={skinCatalog}
         nowMs={nowMs}
         onClose={() => {
           setFormVisible(false);
           setEditingAccount(null);
           setFormInitialBatchMode(false);
-          setPrefillSkinDraft(null);
         }}
         onSave={handleSaveAccount}
         onSaveBatch={handleSaveAccountsBatch}
-        onRefreshSkinCatalog={handleRefreshSkinCatalog}
         onToast={showToast}
       />
 

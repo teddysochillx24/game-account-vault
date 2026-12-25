@@ -12,16 +12,18 @@ import {
   Text,
   View,
 } from 'react-native';
-import { summarizeAccountSkins } from '../services/skinCatalogService';
-import { GAME_LABELS, GameAccount, GameSkinItem, PhoneNumberRecord } from '../types/account';
+import {
+  deletePersistedAccountPhoto,
+  pickAndPersistAccountPhotos,
+  resolveAccountPhotoUri,
+} from '../services/photoStorage';
+import { GAME_LABELS, GameAccount, PhoneNumberRecord } from '../types/account';
 import {
   getPhoneChangeStatus,
   normalizePhoneDigits,
   resolvePhoneAccCount,
 } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
-import { AccountSkinsModal } from './AccountSkinsModal';
-import { SkinPickerModal } from './SkinPickerModal';
 import { TotpBadge } from './TotpBadge';
 
 interface AccountDetailModalProps {
@@ -29,14 +31,12 @@ interface AccountDetailModalProps {
   allAccounts?: GameAccount[];
   phones?: PhoneNumberRecord[];
   visible: boolean;
-  skinCatalog: GameSkinItem[];
   nowMs: number;
   onClose: () => void;
   onEdit: (account: GameAccount) => void;
   onDelete: (id: string) => void;
   onToggleSold: (id: string) => void;
-  onUpdateAccountSkins: (id: string, skinIds: string[]) => Promise<void>;
-  onRefreshSkinCatalog: () => Promise<void>;
+  onUpdateAccountPhotos: (id: string, photoUris: string[]) => Promise<void>;
   onCopyText: (label: string, value: string) => void;
   onToast: (msg: string) => void;
 }
@@ -46,31 +46,20 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   allAccounts = [],
   phones = [],
   visible,
-  skinCatalog,
   nowMs,
   onClose,
   onEdit,
   onDelete,
   onToggleSold,
-  onUpdateAccountSkins,
-  onRefreshSkinCatalog,
+  onUpdateAccountPhotos,
   onCopyText,
   onToast,
 }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [showRawSecret, setShowRawSecret] = useState(false);
-  const [skinsModalVisible, setSkinsModalVisible] = useState(false);
-  const [skinPickerVisible, setSkinPickerVisible] = useState(false);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [zoomPhotoIndex, setZoomPhotoIndex] = useState<number | null>(null);
   const [phoneCheckOpen, setPhoneCheckOpen] = useState(false);
-
-  const skinSummary = useMemo(() => {
-    if (!account || account.game !== 'lienquan') return null;
-    return summarizeAccountSkins(
-      account.ownedSkinIds,
-      skinCatalog,
-      account.reportedTotalSkins
-    );
-  }, [account, skinCatalog]);
 
   const linkedCount = useMemo(() => {
     if (!account?.phone?.trim()) return 0;
@@ -82,6 +71,33 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   }, [account, allAccounts, phones]);
 
   if (!account) return null;
+
+  const photos = account.photoUris || [];
+
+  const handleUploadPhotos = async () => {
+    try {
+      setUploadingPhotos(true);
+      const added = await pickAndPersistAccountPhotos(20);
+      if (added.length === 0) return;
+      const next = [...photos, ...added];
+      await onUpdateAccountPhotos(account.id, next);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Không thể tải ảnh tài khoản');
+    } finally {
+      setUploadingPhotos(false);
+    }
+  };
+
+  const handleRemovePhotoAt = async (index: number) => {
+    const target = photos[index];
+    const next = photos.filter((_, idx) => idx !== index);
+    if (target) deletePersistedAccountPhoto(target);
+    await onUpdateAccountPhotos(account.id, next);
+    if (zoomPhotoIndex !== null) {
+      if (next.length === 0) setZoomPhotoIndex(null);
+      else if (zoomPhotoIndex >= next.length) setZoomPhotoIndex(next.length - 1);
+    }
+  };
 
   const gameTheme = GAME_LABELS[account.game];
   const hasTotp = account.authenticatorSecret.trim().length > 0;
@@ -359,95 +375,92 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
             />
           </View>
 
-          {/* Kho Trang Phục Liên Quân (Tổng skin game, SSS, SS, Anime VIP + ảnh + tên) */}
-          {account.game === 'lienquan' && skinSummary && (
-            <View style={styles.skinCard}>
-              <View style={styles.skinCardHeader}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.skinCardTitle}>Kiểm tra Trang Phục (Skin)</Text>
-                  <Text style={styles.skinCardSub}>
-                    Tổng skin toàn game: {skinSummary.totalGameSkins} • Acc có:{' '}
-                    <Text style={{ color: '#38BDF8', fontWeight: '800' }}>
-                      {skinSummary.displayTotal}
-                    </Text>
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => setSkinPickerVisible(true)}
-                  style={styles.skinPickSmallBtn}
-                >
-                  <Ionicons name="checkmark-done-outline" size={14} color="#34D399" />
-                  <Text style={styles.skinPickSmallText}>Chọn</Text>
-                </Pressable>
+          {/* Ảnh Acc (Tải ảnh lên & hiển thị trực quan) */}
+          <View style={styles.skinCard}>
+            <View style={styles.skinCardHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.skinCardTitle}>Ảnh Acc ({photos.length})</Text>
+                <Text style={styles.skinCardSub}>
+                  Tải ảnh chụp hồ sơ, tướng, trang phục hoặc thông tin acc lên để xem lại nhanh
+                </Text>
               </View>
-
-              <View style={styles.skinTierRow}>
-                <View style={styles.skinTierMiniBox}>
-                  <Text style={[styles.skinTierCount, { color: '#38BDF8' }]}>
-                    {skinSummary.displayTotal}
-                  </Text>
-                  <Text style={styles.skinTierLabel}>Tổng có</Text>
-                </View>
-                <View style={styles.skinTierMiniBox}>
-                  <Text style={[styles.skinTierCount, { color: '#F59E0B' }]}>
-                    {skinSummary.sssCount}
-                  </Text>
-                  <Text style={styles.skinTierLabel}>SSS</Text>
-                </View>
-                <View style={styles.skinTierMiniBox}>
-                  <Text style={[styles.skinTierCount, { color: '#C084FC' }]}>
-                    {skinSummary.ssCount}
-                  </Text>
-                  <Text style={styles.skinTierLabel}>SS</Text>
-                </View>
-                <View style={styles.skinTierMiniBox}>
-                  <Text style={[styles.skinTierCount, { color: '#EC4899' }]}>
-                    {skinSummary.animeVipCount}
-                  </Text>
-                  <Text style={styles.skinTierLabel}>Anime VIP</Text>
-                </View>
-              </View>
-
-              {skinSummary.ownedSkins.length > 0 && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.skinThumbStrip}
-                >
-                  {skinSummary.ownedSkins.slice(0, 12).map((sk) => (
-                    <Pressable
-                      key={sk.id}
-                      onPress={() => setSkinsModalVisible(true)}
-                      style={styles.skinMiniItem}
-                    >
-                      {sk.thumb ? (
-                        <Image
-                          source={{ uri: sk.thumb }}
-                          style={styles.skinMiniImg}
-                          resizeMode="cover"
-                        />
-                      ) : null}
-                      <Text style={styles.skinMiniName} numberOfLines={1}>
-                        {sk.shortName}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              )}
-
               <Pressable
-                onPress={() => setSkinsModalVisible(true)}
+                disabled={uploadingPhotos}
+                onPress={handleUploadPhotos}
+                style={styles.skinPickSmallBtn}
+              >
+                <Ionicons name="cloud-upload-outline" size={14} color="#34D399" />
+                <Text style={styles.skinPickSmallText}>
+                  {uploadingPhotos ? 'Đang tải...' : 'Tải ảnh'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {photos.length > 0 ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 10,
+                }}
+              >
+                {photos.map((ref, idx) => (
+                  <Pressable
+                    key={`${ref}_${idx}`}
+                    onPress={() => setZoomPhotoIndex(idx)}
+                    style={{
+                      width: '31%',
+                      aspectRatio: 1,
+                      borderRadius: 11,
+                      overflow: 'hidden',
+                      backgroundColor: '#0F172A',
+                      borderWidth: 1,
+                      borderColor: '#1E293B',
+                      position: 'relative',
+                    }}
+                  >
+                    <Image
+                      source={{ uri: resolveAccountPhotoUri(ref) }}
+                      style={{ width: '100%', height: '100%' }}
+                      resizeMode="cover"
+                    />
+                    <Pressable
+                      hitSlop={6}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        void handleRemovePhotoAt(idx);
+                      }}
+                      style={{
+                        position: 'absolute',
+                        top: 5,
+                        right: 5,
+                        width: 22,
+                        height: 22,
+                        borderRadius: 11,
+                        backgroundColor: 'rgba(15, 23, 42, 0.85)',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Ionicons name="close" size={13} color="#F87171" />
+                    </Pressable>
+                  </Pressable>
+                ))}
+              </View>
+            ) : (
+              <Pressable
+                disabled={uploadingPhotos}
+                onPress={handleUploadPhotos}
                 style={styles.viewAllSkinsBtn}
               >
                 <Ionicons name="images-outline" size={16} color="#0B1120" />
                 <Text style={styles.viewAllSkinsText}>
-                  {skinSummary.ownedSkins.length > 0
-                    ? `Xem toàn bộ ${skinSummary.ownedSkins.length} trang phục (Ảnh + Tên)`
-                    : 'Kiểm tra & Chọn trang phục cho acc này'}
+                  Chọn ảnh Acc từ thư viện iPhone để tải lên
                 </Text>
               </Pressable>
-            </View>
-          )}
+            )}
+          </View>
 
           {/* Cụm nút Copy nhanh */}
           <Text style={styles.sectionHeader}>SAO CHÉP NHANH</Text>
@@ -478,29 +491,127 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           </Pressable>
         </ScrollView>
 
-        <AccountSkinsModal
-          visible={skinsModalVisible}
-          account={account}
-          catalog={skinCatalog}
-          onClose={() => setSkinsModalVisible(false)}
-          onEditSkins={() => {
-            setSkinsModalVisible(false);
-            setTimeout(() => setSkinPickerVisible(true), 220);
-          }}
-          onCopySkinSummary={(txt) => onCopyText('Danh sách trang phục', txt)}
-        />
+        {/* Modal phóng to ảnh Acc toàn màn hình */}
+        <Modal
+          visible={zoomPhotoIndex !== null && Boolean(photos[zoomPhotoIndex])}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setZoomPhotoIndex(null)}
+        >
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(2, 6, 23, 0.96)',
+              justifyContent: 'space-between',
+              paddingTop: 52,
+              paddingBottom: 34,
+              paddingHorizontal: 16,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <Pressable
+                onPress={() => setZoomPhotoIndex(null)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  paddingVertical: 6,
+                  paddingHorizontal: 10,
+                  borderRadius: 10,
+                  backgroundColor: '#131C31',
+                }}
+              >
+                <Ionicons name="close" size={18} color="#F8FAFC" />
+                <Text style={{ color: '#F8FAFC', fontWeight: '700', fontSize: 13 }}>Đóng</Text>
+              </Pressable>
 
-        <SkinPickerModal
-          visible={skinPickerVisible}
-          catalog={skinCatalog}
-          initialSelectedIds={account.ownedSkinIds || []}
-          onClose={() => setSkinPickerVisible(false)}
-          onConfirm={async (ids) => {
-            await onUpdateAccountSkins(account.id, ids);
-          }}
-          onRefreshCatalog={onRefreshSkinCatalog}
-          onToast={onToast}
-        />
+              <Text style={{ color: '#CBD5E1', fontSize: 14, fontWeight: '800' }}>
+                Ảnh {(zoomPhotoIndex ?? 0) + 1} / {photos.length}
+              </Text>
+
+              <Pressable
+                onPress={() => {
+                  if (zoomPhotoIndex !== null) {
+                    void handleRemovePhotoAt(zoomPhotoIndex);
+                  }
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingVertical: 6,
+                  paddingHorizontal: 10,
+                  borderRadius: 10,
+                  backgroundColor: 'rgba(239, 68, 68, 0.16)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(239, 68, 68, 0.4)',
+                }}
+              >
+                <Ionicons name="trash-outline" size={15} color="#F87171" />
+                <Text style={{ color: '#F87171', fontWeight: '700', fontSize: 12 }}>Xóa</Text>
+              </Pressable>
+            </View>
+
+            {zoomPhotoIndex !== null && photos[zoomPhotoIndex] && (
+              <Image
+                source={{ uri: resolveAccountPhotoUri(photos[zoomPhotoIndex]) }}
+                style={{ width: '100%', flex: 1, marginVertical: 16 }}
+                resizeMode="contain"
+              />
+            )}
+
+            {photos.length > 1 && zoomPhotoIndex !== null ? (
+              <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 16 }}>
+                <Pressable
+                  disabled={zoomPhotoIndex <= 0}
+                  onPress={() => setZoomPhotoIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    backgroundColor: '#131C31',
+                    paddingHorizontal: 18,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    opacity: zoomPhotoIndex <= 0 ? 0.35 : 1,
+                  }}
+                >
+                  <Ionicons name="chevron-back" size={18} color="#38BDF8" />
+                  <Text style={{ color: '#F8FAFC', fontWeight: '700' }}>Ảnh trước</Text>
+                </Pressable>
+                <Pressable
+                  disabled={zoomPhotoIndex >= photos.length - 1}
+                  onPress={() =>
+                    setZoomPhotoIndex((i) =>
+                      i !== null && i < photos.length - 1 ? i + 1 : i
+                    )
+                  }
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    backgroundColor: '#131C31',
+                    paddingHorizontal: 18,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    opacity: zoomPhotoIndex >= photos.length - 1 ? 0.35 : 1,
+                  }}
+                >
+                  <Text style={{ color: '#F8FAFC', fontWeight: '700' }}>Ảnh sau</Text>
+                  <Ionicons name="chevron-forward" size={18} color="#38BDF8" />
+                </Pressable>
+              </View>
+            ) : (
+              <View style={{ height: 20 }} />
+            )}
+          </View>
+        </Modal>
 
         {/* Popup kiểm tra số acc đang lưu cho SĐT của tài khoản này (<3 xanh lá, =3 đỏ) */}
         <Modal

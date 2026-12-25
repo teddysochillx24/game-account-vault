@@ -70,6 +70,7 @@ interface LegacyV1Account {
   installmentNote?: string;
   email: string;
   authenticatorSecret: string;
+  photoUris?: string[];
   ownedSkinIds?: string[];
   reportedTotalSkins?: number;
   isSold: boolean;
@@ -109,6 +110,9 @@ export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount
       installmentNote: (item.installmentNote || '').trim() || undefined,
       email: item.email || '',
       authenticatorSecret: item.authenticatorSecret || '',
+      photoUris: Array.isArray(item.photoUris)
+        ? item.photoUris.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+        : [],
       ownedSkinIds: Array.isArray(item.ownedSkinIds) ? item.ownedSkinIds : [],
       reportedTotalSkins:
         typeof item.reportedTotalSkins === 'number' && Number.isFinite(item.reportedTotalSkins)

@@ -254,7 +254,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         </View>
       </Pressable>
 
-      {/* THẺ CHUYÊN BIỆT: KIỂM TRA & ĐỊNH GIÁ SKIN LIÊN QUÂN */}
+      {/* THẺ CHUYÊN BIỆT: WEB CHECK SKIN LIÊN QUÂN NỘI BỘ */}
       <Pressable
         onPress={onOpenSkinChecker}
         style={({ pressed }) => [
@@ -263,13 +263,13 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         ]}
       >
         <View style={styles.checkerIconWrap}>
-          <Ionicons name="sparkles" size={24} color="#38BDF8" />
+          <Ionicons name="globe" size={24} color="#38BDF8" />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.checkerTag}>CÔNG CỤ ĐỊNH GIÁ TÁCH RIÊNG</Text>
-          <Text style={styles.checkerTitle}>Kiểm Tra & Định Giá Skin</Text>
+          <Text style={styles.checkerTag}>WEB CHECK TÍCH HỢP SẴN</Text>
+          <Text style={styles.checkerTitle}>Web Check Skin Liên Quân</Text>
           <Text style={styles.checkerSub}>
-            Mở Web Check riêng • Quét ảnh game • Thống kê SSS / SS / Anime VIP
+            Quét tới 60 ảnh game • Dán viết tắt • Bảng Web Check 3 cột &amp; Xuất HTML
           </Text>
         </View>
         <View style={styles.checkerGoPill}>

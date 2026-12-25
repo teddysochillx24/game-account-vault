@@ -1,15 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { summarizeAccountSkins } from '../services/skinCatalogService';
-import { GAME_LABELS, GameAccount, GameSkinItem } from '../types/account';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { resolveAccountPhotoUri } from '../services/photoStorage';
+import { GAME_LABELS, GameAccount } from '../types/account';
 import { getPhoneChangeStatus, normalizePhoneDigits } from '../utils/phoneParser';
 import { generateTotp } from '../utils/totp';
 import { TotpBadge } from './TotpBadge';
 
 interface AccountCardProps {
   account: GameAccount;
-  skinCatalog: GameSkinItem[];
   phoneCountsMap?: Record<string, number>;
   nowMs: number;
   onPress: () => void;
@@ -19,7 +18,6 @@ interface AccountCardProps {
 
 export const AccountCard: React.FC<AccountCardProps> = ({
   account,
-  skinCatalog,
   phoneCountsMap,
   nowMs,
   onPress,
@@ -35,16 +33,7 @@ export const AccountCard: React.FC<AccountCardProps> = ({
     normPhone && phoneCountsMap && normPhone in phoneCountsMap
       ? phoneCountsMap[normPhone]
       : null;
-  const skinSummary =
-    account.game === 'lienquan' &&
-    ((account.ownedSkinIds && account.ownedSkinIds.length > 0) ||
-      (account.reportedTotalSkins && account.reportedTotalSkins > 0))
-      ? summarizeAccountSkins(
-          account.ownedSkinIds,
-          skinCatalog,
-          account.reportedTotalSkins
-        )
-      : null;
+  const photos = account.photoUris || [];
 
   return (
     <Pressable
@@ -202,24 +191,22 @@ export const AccountCard: React.FC<AccountCardProps> = ({
         </Pressable>
       </View>
 
-      {skinSummary && (
+      {photos.length > 0 && (
         <View style={styles.skinSummaryStrip}>
-          <Ionicons name="shirt-outline" size={13} color="#38BDF8" />
-          <Text style={styles.skinSummaryText} numberOfLines={1}>
-            Skin: <Text style={styles.skinTotalNum}>{skinSummary.displayTotal}</Text>
-            {skinSummary.sssCount > 0 ? (
-              <Text style={styles.skinSssNum}> • SSS: {skinSummary.sssCount}</Text>
-            ) : null}
-            {skinSummary.animeVipCount > 0 ? (
-              <Text style={styles.skinAnimeNum}>
-                {' '}
-                • Anime: {skinSummary.animeVipCount}
-              </Text>
-            ) : null}
-            {skinSummary.ssCount > 0 ? (
-              <Text style={styles.skinSsNum}> • SS: {skinSummary.ssCount}</Text>
-            ) : null}
+          <Ionicons name="images-outline" size={13} color="#38BDF8" />
+          <Text style={styles.skinSummaryText}>
+            Ảnh Acc: <Text style={styles.skinTotalNum}>{photos.length} ảnh</Text>
           </Text>
+          <View style={{ flexDirection: 'row', gap: 4, marginLeft: 'auto' }}>
+            {photos.slice(0, 4).map((ref, idx) => (
+              <Image
+                key={`${ref}_${idx}`}
+                source={{ uri: resolveAccountPhotoUri(ref) }}
+                style={{ width: 24, height: 24, borderRadius: 5, backgroundColor: '#0F172A' }}
+                resizeMode="cover"
+              />
+            ))}
+          </View>
         </View>
       )}
 

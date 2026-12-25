@@ -337,8 +337,38 @@ export function summarizeAccountSkins(
   };
 }
 
+const LIENQUAN_QUERY_ALIASES: [RegExp, string][] = [
+  [/\bnak\b/g, 'nakroth'],
+  [/\bvio\b/g, 'violet'],
+  [/\blau\b/g, 'lauriel'],
+  [/\bflo\b/g, 'florentino'],
+  [/\btel\b/g, 'tel annas'],
+  [/\bval\b/g, 'valhein'],
+  [/\blili\b/g, 'liliana'],
+  [/\bcap\b/g, 'capheny'],
+  [/\bdt\b/g, 'dieu thuyen'],
+  [/\bve than\b/g, 'thu nguyen ve than'],
+  [/\bgojo\b/g, 'satoru gojo'],
+  [/\btanjiro\b/g, 'tanjiro kamado'],
+  [/\bnezuko\b/g, 'nezuko kamado'],
+  [/\bzenitsu\b/g, 'zenitsu agatsuma'],
+  [/\binosuke\b/g, 'inosuke hashibira'],
+  [/\bichigo\b/g, 'ichigo kurosaki'],
+  [/\brimuru\b/g, 'rimuru tempest'],
+  [/\bconan\b/g, 'conan edogawa'],
+];
+
+function expandLienQuanAliases(normQuery: string): string {
+  let out = normQuery;
+  for (const [pattern, replacement] of LIENQUAN_QUERY_ALIASES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 /**
- * Khớp tự động danh sách tên trang phục từ đoạn văn bản (VD: người bán gửi danh sách skin cách nhau bởi xuống dòng / dấu phẩy / |).
+ * Khớp tự động danh sách tên trang phục từ đoạn văn bản hoặc OCR ảnh chụp màn hình game.
+ * Hỗ trợ: từ điển viết tắt Liên Quân (Nak vệ thần, Tulen gojo...) và tên bị cắt dấu "..." trong game.
  */
 export function matchSkinsFromText(
   rawText: string,
@@ -360,11 +390,14 @@ export function matchSkinsFromText(
   const unmatchedLines: string[] = [];
 
   for (const token of tokens) {
+    const isTruncated = /\.{2,}$|…$/.test(token);
     const clean = token
       .replace(/^[-*•+\d.)\s]+/, '')
+      .replace(/\.{2,}$|…$/, '')
       .replace(/\s*\((sss|ss\+?|anime|vip|huu han|tuyet sac)\)\s*/gi, ' ')
       .trim();
-    const normQuery = normalizeVietnameseText(clean);
+    const baseNorm = normalizeVietnameseText(clean);
+    const normQuery = expandLienQuanAliases(baseNorm);
     if (!normQuery || normQuery.length < 3) continue;
 
     // 1) Exact match on full name
@@ -376,7 +409,20 @@ export function matchSkinsFromText(
       if (shortMatches.length === 1) found = shortMatches[0];
     }
 
-    // 3) All words in query appear in full skin name (best score = tightest length match)
+    // 3) Truncated prefix match for in-game grid captions like "Thứ Nguyên Vệ Th..."
+    if (!found && (isTruncated || normQuery.length >= 7)) {
+      const prefixMatches = normalizedCatalog
+        .filter(
+          (e) =>
+            e.normShort.startsWith(normQuery) || e.normName.startsWith(normQuery)
+        )
+        .sort((a, b) => a.normName.length - b.normName.length);
+      if (prefixMatches.length === 1) {
+        found = prefixMatches[0];
+      }
+    }
+
+    // 4) All words in query appear in full skin name (best score = tightest length match)
     if (!found) {
       const queryWords = normQuery.split(' ').filter((w) => w.length >= 2);
       if (queryWords.length >= 2) {
@@ -389,7 +435,7 @@ export function matchSkinsFromText(
       }
     }
 
-    // 4) Substring match on shortName if query is >= 5 chars
+    // 5) Substring match on shortName if query is >= 5 chars
     if (!found && normQuery.length >= 5) {
       const subMatches = normalizedCatalog
         .filter((e) => e.normShort.includes(normQuery) || e.normName.includes(normQuery))
@@ -552,4 +598,114 @@ export function formatVndFromK(amountK: number): string {
   const safe = Math.max(0, Math.round(amountK));
   if (safe === 0) return '0đ';
   return `${(safe * 1000).toLocaleString('vi-VN')}đ`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Tạo trang Web Check Skin Liên Quân hoàn chỉnh (HTML tự chứa) để xem toàn trang ngay trong app
+ * hoặc chia sẻ/lưu tệp gửi khách.
+ */
+export function buildSkinShowcaseHtml(
+  summary: SkinSummaryStats,
+  accountLabel: string = 'Tài Khoản Liên Quân Mobile'
+): string {
+  const pct =
+    summary.totalGameSkins > 0
+      ? ((summary.displayTotal / summary.totalGameSkins) * 100).toFixed(1)
+      : '0.0';
+
+  const tierColor = (tier: SkinTier) =>
+    tier === 'sss'
+      ? '#F59E0B'
+      : tier === 'anime_vip'
+        ? '#EC4899'
+        : tier === 'ss'
+          ? '#C084FC'
+          : '#64748B';
+
+  const tierTag = (tier: SkinTier) =>
+    tier === 'sss'
+      ? 'SSS'
+      : tier === 'anime_vip'
+        ? 'ANIME VIP'
+        : tier === 'ss'
+          ? 'SS'
+          : 'SKIN';
+
+  const cardsHtml = summary.ownedSkins
+    .map((s) => {
+      const c = tierColor(s.tier);
+      const img = s.thumb || s.splash;
+      return `
+      <div class="card" style="border-color:${c}">
+        <div class="thumb-wrap">
+          ${img ? `<img src="${escapeHtml(img)}" alt="${escapeHtml(s.name)}" loading="lazy" />` : `<div class="no-img">No Img</div>`}
+          <span class="badge" style="color:${c};border-color:${c}">${tierTag(s.tier)}</span>
+        </div>
+        <div class="meta">
+          <div class="name">${escapeHtml(s.name)}</div>
+          <div class="sub">${escapeHtml(s.subLabel)}</div>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Web Check Skin Liên Quân • ${escapeHtml(accountLabel)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0B1120; color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 14px; }
+  .hero { background: linear-gradient(135deg, #131C31 0%, #0F172A 100%); border: 1px solid #1E3A5F; border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  .hero-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .title { font-size: 17px; font-weight: 900; color: #F8FAFC; }
+  .subtitle { font-size: 11px; color: #94A3B8; margin-top: 2px; }
+  .total-pill { background: rgba(56, 189, 248, 0.14); border: 1px solid #38BDF8; color: #38BDF8; padding: 6px 11px; border-radius: 10px; font-size: 15px; font-weight: 900; white-space: nowrap; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .stat { background: #0B1120; border: 1px solid #1E293B; border-radius: 10px; padding: 8px 4px; text-align: center; }
+  .stat-num { font-size: 18px; font-weight: 900; }
+  .stat-lbl { font-size: 10px; color: #94A3B8; margin-top: 2px; font-weight: 700; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (min-width: 640px) { .grid { grid-template-columns: repeat(5, 1fr); } }
+  .card { background: #131C31; border: 1.5px solid #334155; border-radius: 12px; overflow: hidden; }
+  .thumb-wrap { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #0F172A; }
+  .thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .no-img { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #475569; font-size: 11px; }
+  .badge { position: absolute; top: 5px; left: 5px; background: rgba(11, 17, 32, 0.88); border: 1px solid; padding: 2px 5px; border-radius: 5px; font-size: 8px; font-weight: 900; }
+  .meta { padding: 6px 7px; }
+  .name { font-size: 10.5px; font-weight: 700; color: #F8FAFC; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sub { font-size: 9px; color: #64748B; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .footer { text-align: center; color: #475569; font-size: 11px; margin-top: 16px; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <div class="hero-top">
+      <div>
+        <div class="title">${escapeHtml(accountLabel)}</div>
+        <div class="subtitle">Web Check Skin Liên Quân • Tỷ lệ sở hữu: ${pct}% (${summary.displayTotal}/${summary.totalGameSkins})</div>
+      </div>
+      <div class="total-pill">${summary.displayTotal} Skin</div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="stat-num" style="color:#F59E0B">${summary.sssCount}</div><div class="stat-lbl">SSS</div></div>
+      <div class="stat"><div class="stat-num" style="color:#EC4899">${summary.animeVipCount}</div><div class="stat-lbl">Anime VIP</div></div>
+      <div class="stat"><div class="stat-num" style="color:#C084FC">${summary.ssCount}</div><div class="stat-lbl">SS</div></div>
+      <div class="stat"><div class="stat-num" style="color:#94A3B8">${summary.otherCount}</div><div class="stat-lbl">Khác</div></div>
+    </div>
+  </div>
+  <div class="grid">${cardsHtml}</div>
+  <div class="footer">Tạo bởi Kho Acc Liên Quân • ${new Date().toLocaleString('vi-VN')}</div>
+</body>
+</html>`;
 }
