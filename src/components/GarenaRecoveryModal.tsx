@@ -46,8 +46,133 @@ interface GarenaRecoveryModalProps {
 }
 
 /**
+ * Đoạn hàm JS dùng chung để phân tích thụ động số lượng tài khoản Garena gắn với SĐT.
+ * Hỗ trợ chính xác định dạng Garena Recovery:
+ *   "Vui lòng nhập tên đăng nhập Garena của bạn (ch*****33, To*****67, Th*****97)" -> 3 acc
+ *   "Vui lòng nhập tên đăng nhập Garena của bạn (tu*****08, Ua*****71)" -> 2 acc
+ */
+const PARSE_GARENA_PAGE_FN_JS = `
+  function parseGarenaRecoveryState() {
+    var text = (document.body && document.body.innerText) ? document.body.innerText : '';
+    var low = text.toLowerCase();
+
+    // 1) Trường hợp Garena báo SĐT chưa liên kết tài khoản nào (0 acc)
+    var noAccount =
+      low.indexOf('không tìm thấy') !== -1 ||
+      low.indexOf('không tồn tại') !== -1 ||
+      low.indexOf('chưa liên kết') !== -1 ||
+      low.indexOf('chưa được liên kết') !== -1 ||
+      low.indexOf('không có tài khoản') !== -1 ||
+      low.indexOf('no account') !== -1 ||
+      low.indexOf('not linked') !== -1 ||
+      low.indexOf('does not exist') !== -1;
+
+    if (noAccount) {
+      return {
+        found: true,
+        count: 0,
+        accounts: [],
+        note: 'Chưa liên kết tài khoản nào'
+      };
+    }
+
+    // 2) Đọc chính xác danh sách tên đăng nhập ẩn sao trong ngoặc:
+    //    VD: "(ch*****33, To*****67, Th*****97)" hoặc "(tu*****08, Ua*****71)"
+    var parenRegex = /\\(([^()]*\\*{2,}[^()]*)\\)/g;
+    var parenMatch;
+    var maskedAccounts = [];
+    var seen = {};
+    while ((parenMatch = parenRegex.exec(text)) !== null) {
+      var inside = parenMatch[1];
+      var parts = inside.split(/[,;\\r\\n]+/);
+      for (var i = 0; i < parts.length; i++) {
+        var token = parts[i].trim();
+        if (!token || token.length > 45) continue;
+        // Bỏ qua SĐT bị che (chỉ gồm số và dấu * như +84****507 hoặc 038****635)
+        if (/^\\+?\\d{2,4}\\*+\\d{2,4}$/.test(token)) continue;
+        if (/\\*{2,}/.test(token) && !seen[token]) {
+          seen[token] = true;
+          maskedAccounts.push(token);
+        }
+      }
+    }
+
+    if (maskedAccounts.length > 0) {
+      var cnt = Math.min(3, maskedAccounts.length);
+      return {
+        found: true,
+        count: cnt,
+        accounts: maskedAccounts,
+        note: maskedAccounts.length + ' acc (' + maskedAccounts.join(', ') + ')'
+      };
+    }
+
+    // Chỉ kiểm tra các bước sau khi đã rời khỏi màn hình nhập SĐT ban đầu
+    var mobileInput = document.getElementById('account_mobile');
+    var stillOnEntry = mobileInput && mobileInput.offsetParent !== null;
+    if (stillOnEntry) {
+      return { found: false };
+    }
+
+    // 3) Fallback: tìm radio chọn tài khoản (nếu Garena đổi giao diện sang radio)
+    var accRadios = Array.prototype.slice.call(
+      document.querySelectorAll('input[type="radio"]:not([name="login-type"])')
+    );
+    if (accRadios.length > 0 && accRadios.length <= 5) {
+      return {
+        found: true,
+        count: Math.min(3, accRadios.length),
+        accounts: [],
+        note: 'Phát hiện ' + accRadios.length + ' lựa chọn tài khoản'
+      };
+    }
+
+    // 4) Fallback: quét toàn trang tìm các token dạng tên tài khoản ẩn sao (loại trừ SĐT)
+    var globalTokens = text.match(/[A-Za-z0-9_.-]{1,20}\\*{3,}[A-Za-z0-9_.-]{0,20}/g) || [];
+    var fallbackAccounts = [];
+    var seenFb = {};
+    for (var j = 0; j < globalTokens.length; j++) {
+      var tk = globalTokens[j].trim();
+      if (/^\\+?\\d{2,4}\\*+\\d{2,4}$/.test(tk)) continue;
+      if (!seenFb[tk]) {
+        seenFb[tk] = true;
+        fallbackAccounts.push(tk);
+      }
+    }
+    if (fallbackAccounts.length > 0) {
+      return {
+        found: true,
+        count: Math.min(3, fallbackAccounts.length),
+        accounts: fallbackAccounts,
+        note: fallbackAccounts.length + ' acc (' + fallbackAccounts.join(', ') + ')'
+      };
+    }
+
+    // 5) Nếu vào thẳng bước chọn phương thức đặt lại mật khẩu (OTP/Email/Auth) của 1 tài khoản duy nhất
+    var isResetMethodStep =
+      low.indexOf('xác nhận mã') !== -1 ||
+      low.indexOf('gửi mã') !== -1 ||
+      low.indexOf('authenticator') !== -1 ||
+      low.indexOf('verification code') !== -1 ||
+      low.indexOf('send code') !== -1;
+
+    if (isResetMethodStep) {
+      return {
+        found: true,
+        count: 1,
+        accounts: [],
+        note: '1 acc (bước xác minh)'
+      };
+    }
+
+    return { found: false };
+  }
+`;
+
+/**
  * Sinh đoạn JS CHỈ chọn tab Số điện thoại (+84), điền sẵn số vào ô #account_mobile
- * và gắn bộ quan sát thụ động để tự đọc kết quả sau khi người dùng tự hoàn tất xác minh Garena
+ * và gắn bộ quan sát thụ động (MutationObserver + interval nhẹ) để tự đọc kết quả
+ * ngay khi trang chuyển sang bước hiển thị danh sách tên đăng nhập Garena
  * (tuyệt đối không tự bấm NEXT hay can thiệp CAPTCHA).
  */
 function buildAutofillAndObserveJs(localDigits: string, autoDetectEnabled: boolean): string {
@@ -56,6 +181,8 @@ function buildAutofillAndObserveJs(localDigits: string, autoDetectEnabled: boole
   return `
 (function() {
   try {
+    ${PARSE_GARENA_PAGE_FN_JS}
+
     var radios = document.querySelectorAll('input[type="radio"][name="login-type"]');
     if (radios && radios.length >= 2 && !radios[1].checked) {
       radios[1].click();
@@ -78,77 +205,19 @@ function buildAutofillAndObserveJs(localDigits: string, autoDetectEnabled: boole
     window.__kagObserverInstalledFor = ${safeDigits};
     window.__kagReportedFor = null;
 
-    function detectPassiveResult() {
+    function checkAndReport() {
       if (window.__kagReportedFor === ${safeDigits}) return;
-      var text = (document.body && document.body.innerText) ? document.body.innerText : '';
-      var low = text.toLowerCase();
-
-      // 1) Garena báo không có tài khoản liên kết với SĐT này
-      var noAccount =
-        low.indexOf('không tìm thấy') !== -1 ||
-        low.indexOf('không tồn tại') !== -1 ||
-        low.indexOf('chưa liên kết') !== -1 ||
-        low.indexOf('no account') !== -1 ||
-        low.indexOf('not linked') !== -1;
-
-      if (noAccount) {
+      var res = parseGarenaRecoveryState();
+      if (res && res.found) {
         window.__kagReportedFor = ${safeDigits};
+        if (window.__kagPollTimer) {
+          clearInterval(window.__kagPollTimer);
+          window.__kagPollTimer = null;
+        }
         window.ReactNativeWebView.postMessage(JSON.stringify({
           type: 'GARENA_AUTO_DETECTED',
-          count: 0,
-          note: 'Tự phát hiện: Chưa liên kết acc nào'
-        }));
-        return;
-      }
-
-      // Chỉ đọc bước kết quả khi đã qua khỏi màn hình nhập số điện thoại ban đầu
-      var mobileInput = document.getElementById('account_mobile');
-      var stillOnEntry = mobileInput && mobileInput.offsetParent !== null;
-      if (stillOnEntry) return;
-
-      // 2) Trang chọn tài khoản khi 1 SIM gắn nhiều acc (radio)
-      var accRadios = Array.prototype.slice.call(
-        document.querySelectorAll('input[type="radio"]:not([name="login-type"])')
-      );
-      if (accRadios.length > 0 && accRadios.length <= 5) {
-        window.__kagReportedFor = ${safeDigits};
-        window.ReactNativeWebView.postMessage(JSON.stringify({
-          type: 'GARENA_AUTO_DETECTED',
-          count: Math.min(3, accRadios.length),
-          note: 'Tự phát hiện: ' + accRadios.length + ' tài khoản trên SIM'
-        }));
-        return;
-      }
-
-      // 3) Đếm dòng tên tài khoản bị che sao (VD: ab***12)
-      var lines = text.split(/\\r?\\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-      var maskedMatches = lines.filter(function(l) {
-        return /[a-z0-9_.*]{2,}\\*{2,}[a-z0-9_.]*/i.test(l) && l.length <= 40;
-      });
-      if (maskedMatches.length > 0) {
-        window.__kagReportedFor = ${safeDigits};
-        window.ReactNativeWebView.postMessage(JSON.stringify({
-          type: 'GARENA_AUTO_DETECTED',
-          count: Math.min(3, maskedMatches.length),
-          note: 'Tự phát hiện: ' + maskedMatches.length + ' tài khoản hiển thị'
-        }));
-        return;
-      }
-
-      // 4) Bước chọn phương thức đặt lại mật khẩu của 1 tài khoản duy nhất
-      var isResetMethodStep =
-        low.indexOf('xác nhận mã') !== -1 ||
-        low.indexOf('gửi mã') !== -1 ||
-        low.indexOf('authenticator') !== -1 ||
-        low.indexOf('verification code') !== -1 ||
-        low.indexOf('send code') !== -1;
-
-      if (isResetMethodStep) {
-        window.__kagReportedFor = ${safeDigits};
-        window.ReactNativeWebView.postMessage(JSON.stringify({
-          type: 'GARENA_AUTO_DETECTED',
-          count: 1,
-          note: 'Tự phát hiện: 1 tài khoản (bước xác minh)'
+          count: res.count,
+          note: res.note
         }));
       }
     }
@@ -156,10 +225,10 @@ function buildAutofillAndObserveJs(localDigits: string, autoDetectEnabled: boole
     if (window.__kagMutationObserver) {
       window.__kagMutationObserver.disconnect();
     }
-    var timer = null;
+    var debounceTimer = null;
     window.__kagMutationObserver = new MutationObserver(function() {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(detectPassiveResult, 650);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(checkAndReport, 450);
     });
     if (document.body) {
       window.__kagMutationObserver.observe(document.body, {
@@ -168,6 +237,11 @@ function buildAutofillAndObserveJs(localDigits: string, autoDetectEnabled: boole
         characterData: true
       });
     }
+
+    if (window.__kagPollTimer) {
+      clearInterval(window.__kagPollTimer);
+    }
+    window.__kagPollTimer = setInterval(checkAndReport, 800);
   } catch (e) {}
 })();
 true;
@@ -180,71 +254,19 @@ true;
 const SCAN_RECOVERY_ACCOUNTS_JS = `
 (function() {
   try {
-    var text = (document.body && document.body.innerText) ? document.body.innerText : '';
-    var low = text.toLowerCase();
-
-    var noAccount =
-      low.indexOf('không tìm thấy') !== -1 ||
-      low.indexOf('không tồn tại') !== -1 ||
-      low.indexOf('chưa liên kết') !== -1 ||
-      low.indexOf('no account') !== -1 ||
-      low.indexOf('not linked') !== -1;
-
-    if (noAccount) {
+    ${PARSE_GARENA_PAGE_FN_JS}
+    var res = parseGarenaRecoveryState();
+    if (res && res.found) {
       window.ReactNativeWebView.postMessage(JSON.stringify({
         type: 'GARENA_COUNT_SCAN',
-        count: 0,
-        note: 'Không có tài khoản liên kết'
+        count: res.count,
+        note: res.note
       }));
-      return;
-    }
-
-    var radios = Array.prototype.slice.call(
-      document.querySelectorAll('input[type="radio"]:not([name="login-type"])')
-    );
-    if (radios.length > 0 && radios.length <= 5) {
+    } else {
       window.ReactNativeWebView.postMessage(JSON.stringify({
-        type: 'GARENA_COUNT_SCAN',
-        count: Math.min(3, radios.length),
-        note: 'Phát hiện ' + radios.length + ' lựa chọn tài khoản trên trang'
+        type: 'GARENA_SCAN_UNCLEAR'
       }));
-      return;
     }
-
-    var lines = text.split(/\\r?\\n/).map(function(s) { return s.trim(); }).filter(Boolean);
-    var maskedMatches = lines.filter(function(l) {
-      return /[a-z0-9_.*]{2,}\\*{2,}[a-z0-9_.]*/i.test(l) && l.length <= 40;
-    });
-
-    if (maskedMatches.length > 0) {
-      var cnt = Math.min(3, maskedMatches.length);
-      window.ReactNativeWebView.postMessage(JSON.stringify({
-        type: 'GARENA_COUNT_SCAN',
-        count: cnt,
-        note: 'Nhận diện ' + maskedMatches.length + ' tài khoản hiển thị'
-      }));
-      return;
-    }
-
-    var isResetMethodStep =
-      low.indexOf('xác nhận mã') !== -1 ||
-      low.indexOf('gửi mã') !== -1 ||
-      low.indexOf('authenticator') !== -1 ||
-      low.indexOf('verification code') !== -1 ||
-      low.indexOf('send code') !== -1;
-
-    if (isResetMethodStep) {
-      window.ReactNativeWebView.postMessage(JSON.stringify({
-        type: 'GARENA_COUNT_SCAN',
-        count: 1,
-        note: 'Đang ở bước xác minh 1 tài khoản'
-      }));
-      return;
-    }
-
-    window.ReactNativeWebView.postMessage(JSON.stringify({
-      type: 'GARENA_SCAN_UNCLEAR'
-    }));
   } catch (e) {
     window.ReactNativeWebView.postMessage(JSON.stringify({
       type: 'GARENA_SCAN_UNCLEAR'
@@ -327,7 +349,7 @@ export const GarenaRecoveryModal: React.FC<GarenaRecoveryModalProps> = ({
             </Text>
             <Text style={styles.subTitle} numberOfLines={1}>
               {autoDetectEnabled
-                ? 'Tự điền SĐT & tự đọc kết quả sau khi bạn xác minh'
+                ? 'Tự điền SĐT & tự đếm số acc ngay khi hiện danh sách'
                 : 'Tự bấm TIẾP THEO & xác minh, rồi chọn số acc bên dưới'}
             </Text>
           </View>
