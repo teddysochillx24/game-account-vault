@@ -116,13 +116,21 @@ jobs:
           path: KhoAccGame-unsigned.ipa
           if-no-files-found: error
 
+      - name: Đọc phiên bản ứng dụng từ app.json
+        id: app_meta
+        run: |
+          FULL_VER=$(node -p "require('./app.json').expo.version")
+          MAJOR_MINOR=$(echo "$FULL_VER" | awk -F. '{print $1 "." $2}')
+          echo "full_ver=$FULL_VER" >> "$GITHUB_OUTPUT"
+          echo "major_minor=$MAJOR_MINOR" >> "$GITHUB_OUTPUT"
+
       - name: Tạo bản phát hành (Release) tải trực tiếp trên iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5.${{ github.run_number }}
-          name: "Kho Acc Game iOS v1.5 - Bản #${{ github.run_number }}"
+          tag_name: v${{ steps.app_meta.outputs.major_minor }}.${{ github.run_number }}
+          name: "Kho Acc Liên Quân iOS v${{ steps.app_meta.outputs.full_ver }} - Bản #${{ github.run_number }}"
           body: |
-            ### File `.ipa` dành cho ESign / Feather / GBox
+            ### File `.ipa` dành cho ESign / Feather / GBox (v${{ steps.app_meta.outputs.full_ver }})
             1. Mở trang này bằng Safari trên iPhone và tải tệp **`KhoAccGame-unsigned.ipa`** bên dưới.
             2. Mở **ESign / Feather / GBox**, nhập tệp `KhoAccGame-unsigned.ipa`.
             3. Chọn chứng chỉ (`.p12` + `.mobileprovision`) của bạn -> Bấm **Ký (Sign) & Cài đặt (Install)**.
