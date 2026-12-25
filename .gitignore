@@ -43,3 +43,7 @@ yarn-error.*
 /android
 dist-ipa/
 .dist-verify/
+pc-scanner/resources/
+pc-scanner/output/
+pc-scanner/__pycache__/
+

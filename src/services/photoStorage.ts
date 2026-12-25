@@ -106,3 +106,38 @@ export function deletePersistedAccountPhoto(storedRef: string): void {
     // Bỏ qua lỗi dọn tệp
   }
 }
+
+/**
+ * Lưu một chuỗi ảnh Data URL (data:image/jpeg;base64,... hoặc base64 thuần) vào thư mục ảnh tài khoản bền vững.
+ * Trả về tên tệp tương đối (trên iOS/Android) hoặc data URL (trên web).
+ */
+export async function saveBase64AccountPhoto(
+  base64OrDataUrl: string,
+  prefix: string = 'collage'
+): Promise<string> {
+  if (!base64OrDataUrl) {
+    throw new Error('Dữ liệu ảnh trống');
+  }
+  if (Platform.OS === 'web') {
+    return base64OrDataUrl.startsWith('data:')
+      ? base64OrDataUrl
+      : `data:image/jpeg;base64,${base64OrDataUrl}`;
+  }
+
+  let ext = 'jpg';
+  let pureBase64 = base64OrDataUrl;
+  const headerMatch = base64OrDataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s);
+  if (headerMatch) {
+    const mimeExt = headerMatch[1].toLowerCase();
+    ext = mimeExt === 'png' ? 'png' : 'jpg';
+    pureBase64 = headerMatch[2];
+  }
+
+  const dir = getPhotosDir();
+  const fileName = `${prefix}_${Date.now()}_${generateId().slice(0, 8)}.${ext}`;
+  const destFile = new File(dir, fileName);
+  destFile.create({ overwrite: true });
+  destFile.write(pureBase64, { encoding: 'base64' });
+  return fileName;
+}
+

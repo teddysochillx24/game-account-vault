@@ -28,6 +28,7 @@ interface GameHubScreenProps {
   onSelectGame: (game: GameType) => void;
   onQuickAddGame: (game: GameType) => void;
   onOpenSkinChecker: () => void;
+  onOpenSkinCollage: () => void;
   onOpenPhoneManager: () => void;
   onOpenExpiringPhones?: () => void;
   onOpenSettings: () => void;
@@ -47,6 +48,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   onSelectGame,
   onQuickAddGame,
   onOpenSkinChecker,
+  onOpenSkinCollage,
   onOpenPhoneManager,
   onOpenExpiringPhones,
   onOpenSettings,
@@ -274,6 +276,44 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         </View>
         <View style={styles.checkerGoPill}>
           <Text style={styles.checkerGoText}>Mở</Text>
+          <Ionicons name="arrow-forward" size={14} color="#0B1120" />
+        </View>
+      </Pressable>
+
+      {/* THẺ CHUYÊN BIỆT: GHÉP ẢNH SKIN LIÊN QUÂN CHUẨN SHOP */}
+      <Pressable
+        onPress={onOpenSkinCollage}
+        style={({ pressed }) => [
+          styles.checkerCard,
+          {
+            borderColor: 'rgba(236, 72, 153, 0.45)',
+            backgroundColor: 'rgba(236, 72, 153, 0.08)',
+          },
+          pressed && { opacity: 0.9 },
+        ]}
+      >
+        <View
+          style={[
+            styles.checkerIconWrap,
+            {
+              backgroundColor: 'rgba(236, 72, 153, 0.16)',
+              borderColor: 'rgba(236, 72, 153, 0.38)',
+            },
+          ]}
+        >
+          <Ionicons name="grid" size={23} color="#F472B6" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.checkerTag, { color: '#F472B6' }]}>
+            GHÉP ẢNH FULL ACC 4K • BỎ BẬC A
+          </Text>
+          <Text style={styles.checkerTitle}>Ghép Ảnh Skin Liên Quân</Text>
+          <Text style={styles.checkerSub}>
+            Tải gói tài nguyên offline • Ưu tiên EVO / 3S / 2S / S • Khung bậc, nút bấm &amp; hạ gục
+          </Text>
+        </View>
+        <View style={[styles.checkerGoPill, { backgroundColor: '#F472B6' }]}>
+          <Text style={styles.checkerGoText}>Ghép</Text>
           <Ionicons name="arrow-forward" size={14} color="#0B1120" />
         </View>
       </Pressable>

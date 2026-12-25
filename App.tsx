@@ -27,6 +27,7 @@ import { LockScreen } from './src/components/LockScreen';
 import { PhoneFilter, PhoneManagerScreen } from './src/components/PhoneManagerScreen';
 import { SettingsModal } from './src/components/SettingsModal';
 import { SkinCheckerScreen } from './src/components/SkinCheckerScreen';
+import { SkinCollageScreen } from './src/components/SkinCollageScreen';
 import { UpdateModal } from './src/components/UpdateModal';
 import { generateId } from './src/services/cryptoService';
 import {
@@ -87,6 +88,7 @@ function VaultApp() {
   // null = màn hình Sảnh chính, 'lienquan' = danh sách tài khoản Liên Quân Mobile
   const [activeGame, setActiveGame] = useState<GameType | null>(null);
   const [skinCheckerActive, setSkinCheckerActive] = useState(false);
+  const [skinCollageActive, setSkinCollageActive] = useState(false);
   const [phoneManagerActive, setPhoneManagerActive] = useState(false);
   const [phoneInitialFilter, setPhoneInitialFilter] = useState<PhoneFilter>('all');
   const [formTargetGame, setFormTargetGame] = useState<GameType>('lienquan');
@@ -410,6 +412,24 @@ function VaultApp() {
     );
     await persistAccountsWithAutoBackup(updated);
     showToast(`Đã cập nhật Ảnh Acc (${photoUris.length} ảnh)`);
+  };
+
+  const handleAttachCollageToAccount = async (
+    accountId: string,
+    photoRef: string,
+    ownedSkinIds?: string[]
+  ) => {
+    const updated = accounts.map((acc) => {
+      if (acc.id !== accountId) return acc;
+      const nextPhotos = [photoRef, ...(acc.photoUris || []).filter((p) => p !== photoRef)];
+      return {
+        ...acc,
+        photoUris: nextPhotos,
+        ownedSkinIds: ownedSkinIds && ownedSkinIds.length > 0 ? ownedSkinIds : acc.ownedSkinIds,
+        updatedAt: Date.now(),
+      };
+    });
+    await persistAccountsWithAutoBackup(updated);
   };
 
   const handleRefreshSkinCatalog = async () => {
@@ -763,6 +783,15 @@ function VaultApp() {
           onBack={() => setSkinCheckerActive(false)}
           onToast={showToast}
         />
+      ) : skinCollageActive ? (
+        <SkinCollageScreen
+          accounts={accounts}
+          skinCatalog={skinCatalog}
+          onCatalogUpdated={(fresh) => setSkinCatalog(fresh)}
+          onAttachCollageToAccount={handleAttachCollageToAccount}
+          onShowToast={showToast}
+          onBack={() => setSkinCollageActive(false)}
+        />
       ) : activeGame === null ? (
         /* MÀN HÌNH SẢNH CHÍNH LIÊN QUÂN MOBILE */
         <GameHubScreen
@@ -787,6 +816,7 @@ function VaultApp() {
             setFormVisible(true);
           }}
           onOpenSkinChecker={() => setSkinCheckerActive(true)}
+          onOpenSkinCollage={() => setSkinCollageActive(true)}
           onOpenPhoneManager={() => {
             setPhoneInitialFilter('all');
             setPhoneManagerActive(true);
