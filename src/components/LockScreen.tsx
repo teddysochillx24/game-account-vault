@@ -3,6 +3,7 @@ import * as Haptics from 'expo-haptics';
 import * as LocalAuthentication from 'expo-local-authentication';
 import React, { useEffect, useState } from 'react';
 import {
+  Image,
   Platform,
   Pressable,
   StyleSheet,
@@ -12,6 +13,7 @@ import {
 } from 'react-native';
 import { hashPin } from '../services/cryptoService';
 import { VaultSettings } from '../types/account';
+import { getAppIconOption } from '../utils/appIcons';
 
 interface LockScreenProps {
   settings: VaultSettings;
@@ -29,7 +31,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ settings, onUnlocked }) 
       setCheckingBio(true);
       setErrorMsg('');
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Mở khóa Kho Acc Game',
+        promptMessage: 'Mở khóa Kho Acc Liên Quân',
         cancelLabel: settings.pinEnabled ? 'Nhập mã PIN' : 'Hủy',
         disableDeviceFallback: false,
       });
@@ -70,14 +72,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({ settings, onUnlocked }) 
     }
   };
 
+  const selectedIconOpt = getAppIconOption(settings.preferredIcon);
+
   return (
     <View style={styles.container}>
       <View style={styles.card}>
-        <View style={styles.iconCircle}>
-          <Ionicons name="shield-half" size={38} color="#38BDF8" />
-        </View>
+        <Image source={selectedIconOpt.source} style={styles.iconCircle} />
 
-        <Text style={styles.title}>Kho Acc Game</Text>
+        <Text style={styles.title}>Kho Acc Liên Quân</Text>
         <Text style={styles.subtitle}>Dữ liệu nội bộ đã được mã hóa AES-256</Text>
 
         {settings.pinEnabled && (

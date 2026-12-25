@@ -429,40 +429,7 @@ export const AccountFormModal: React.FC<AccountFormModalProps> = ({
               </Pressable>
             </View>
           )}
-          {/* Nhãn Kho Game đang nhập (hoặc cho phép chuyển nhanh nếu bấm nhầm kho) */}
-          <View style={styles.gameSwitchBar}>
-            {(['lienquan', 'freefire'] as GameType[]).map((g) => {
-              const info = GAME_LABELS[g];
-              const selected = game === g;
-              return (
-                <Pressable
-                  key={g}
-                  onPress={() => setGame(g)}
-                  style={[
-                    styles.gameOptionBtn,
-                    selected && {
-                      backgroundColor: info.bgTint,
-                      borderColor: info.accent,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name={g === 'lienquan' ? 'shield-half-outline' : 'flame-outline'}
-                    size={16}
-                    color={selected ? info.accent : '#64748B'}
-                  />
-                  <Text
-                    style={[
-                      styles.gameOptionText,
-                      selected && { color: '#F8FAFC', fontWeight: '800' },
-                    ]}
-                  >
-                    {info.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          {/* Kho chuyên biệt Liên Quân Mobile */}
 
           {/* CHẾ ĐỘ NHẬP NHIỀU TÀI KHOẢN CÙNG LÚC (THEO MẪU 5 DÒNG) */}
           {!editingAccount && entryMode === 'batch' ? (

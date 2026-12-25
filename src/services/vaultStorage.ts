@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
@@ -18,7 +19,7 @@ import {
   encryptBackupWithPassword,
   encryptLocalVault,
 } from './cryptoService';
-import { syncVaultToGoogleCloud } from './supabaseService';
+import { syncVaultToCloud } from './supabaseService';
 import {
   detectVietnameseCarrier,
   normalizeChangeDate,
@@ -26,6 +27,7 @@ import {
   parsePhoneAndChangeDate,
 } from '../utils/phoneParser';
 
+const APP_VERSION_TAG = Constants.expoConfig?.version || '1.6.0';
 const VAULT_FILENAME = 'game_accounts_vault_v1.enc';
 const PHONES_FILENAME = 'game_phones_vault_v1.enc';
 const AUTO_BACKUP_DIR = 'auto_backups_v2';
@@ -57,7 +59,7 @@ export const DEFAULT_SETTINGS: VaultSettings = {
 interface LegacyV1Account {
   id: string;
   title?: string;
-  game?: GameType;
+  game?: string;
   stt?: number;
   sttTag?: string;
   username: string;
@@ -76,28 +78,19 @@ interface LegacyV1Account {
 }
 
 /**
- * Chuẩn hóa & tự động nâng cấp dữ liệu từ bản v1.0 sang v1.1 (phân luồng Liên Quân / Free Fire + STT + ngày đổi số).
+ * Chuẩn hóa dữ liệu tài khoản Liên Quân Mobile (tương thích ngược với các bản sao lưu cũ).
  */
 export function normalizeLoadedAccounts(rawList: LegacyV1Account[]): GameAccount[] {
-  const counters: Record<GameType, number> = {
-    lienquan: 1,
-    freefire: 1,
-  };
+  let nextStt = 1;
 
   return rawList.map((item) => {
-    let game: GameType = item.game === 'freefire' || item.game === 'lienquan' ? item.game : 'lienquan';
-    if (!item.game && item.title) {
-      const lower = item.title.toLowerCase();
-      if (lower.includes('free') || lower.includes('ff')) {
-        game = 'freefire';
-      }
-    }
+    const game: GameType = 'lienquan';
 
     let stt = typeof item.stt === 'number' && Number.isFinite(item.stt) && item.stt >= 0 ? item.stt : 0;
     if (!stt) {
-      stt = counters[game]++;
-    } else if (stt >= counters[game]) {
-      counters[game] = stt + 1;
+      stt = nextStt++;
+    } else if (stt >= nextStt) {
+      nextStt = stt + 1;
     }
 
     const parsedPhone = parsePhoneAndChangeDate(item.phone || '');
@@ -169,6 +162,10 @@ export function normalizePhoneRecords(
       phone: cleanPhone,
       importedAccCount,
       isManualCount: item.isManualCount ? true : undefined,
+      lastCheckedAt:
+        typeof item.lastCheckedAt === 'number' && Number.isFinite(item.lastCheckedAt)
+          ? item.lastCheckedAt
+          : undefined,
       simExpiryDate: (item.simExpiryDate || '').trim(),
       carrier,
       note: (item.note || '').trim() || undefined,
@@ -337,6 +334,7 @@ export async function performSilentAutoBackup(
       fileName,
       createdAt: timestamp,
       accountCount: accounts.length,
+      phoneCount: phones?.length || 0,
       reason,
     };
 
@@ -377,7 +375,7 @@ export async function performSilentAutoBackup(
   }
 
   try {
-    cloudSynced = await syncVaultToGoogleCloud(accounts, '1.4.0', phones);
+    cloudSynced = await syncVaultToCloud(accounts, APP_VERSION_TAG, phones);
   } catch (err) {
     console.warn('Silent cloud auto-backup warning:', err);
   }
@@ -461,11 +459,13 @@ export async function saveVaultSettings(settings: VaultSettings): Promise<void> 
  */
 export async function exportEncryptedBackup(
   accounts: GameAccount[],
-  password?: string
+  password?: string,
+  phones?: PhoneNumberRecord[]
 ): Promise<void> {
   const payload: VaultPayload = {
     version: 2,
     accounts,
+    phones,
     updatedAt: Date.now(),
   };
 
@@ -537,24 +537,32 @@ export async function pickBackupFileContent(): Promise<{
   };
 }
 
-export async function parseBackupAccounts(
+export async function parseBackupBundle(
   rawContent: string,
   password?: string
-): Promise<GameAccount[]> {
+): Promise<{ accounts: GameAccount[]; phones: PhoneNumberRecord[] }> {
   const parsed = JSON.parse(rawContent) as Partial<EncryptedEnvelope> & {
     accounts?: LegacyV1Account[];
+    phones?: Partial<PhoneNumberRecord>[];
   };
 
   let rawAccounts: LegacyV1Account[] | undefined;
+  let rawPhones: Partial<PhoneNumberRecord>[] | undefined;
+
   if (parsed.alg === 'AES-256-GCM' && parsed.kdf === 'PBKDF2-SHA256') {
     if (!password) {
       throw new Error('Vui lòng nhập mật khẩu để mở khóa file sao lưu');
     }
     const decrypted = await decryptBackupWithPassword(rawContent, password);
-    const payload = JSON.parse(decrypted) as { accounts?: LegacyV1Account[] };
+    const payload = JSON.parse(decrypted) as {
+      accounts?: LegacyV1Account[];
+      phones?: Partial<PhoneNumberRecord>[];
+    };
     rawAccounts = payload.accounts;
+    rawPhones = payload.phones;
   } else if (Array.isArray(parsed.accounts)) {
     rawAccounts = parsed.accounts;
+    rawPhones = parsed.phones;
   } else {
     throw new Error('Nội dung file sao lưu không hợp lệ');
   }
@@ -563,5 +571,16 @@ export async function parseBackupAccounts(
     throw new Error('Không tìm thấy danh sách tài khoản trong file sao lưu');
   }
 
-  return normalizeLoadedAccounts(rawAccounts);
+  return {
+    accounts: normalizeLoadedAccounts(rawAccounts),
+    phones: Array.isArray(rawPhones) ? normalizePhoneRecords(rawPhones) : [],
+  };
+}
+
+export async function parseBackupAccounts(
+  rawContent: string,
+  password?: string
+): Promise<GameAccount[]> {
+  const bundle = await parseBackupBundle(rawContent, password);
+  return bundle.accounts;
 }

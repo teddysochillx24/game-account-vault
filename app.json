@@ -3,15 +3,15 @@
     "name": "Kho Acc Game",
     "slug": "game-account-vault",
     "scheme": "khoaccgame",
-    "version": "1.5.3",
-    "runtimeVersion": "1.5.3",
+    "version": "1.6.0",
+    "runtimeVersion": "1.6.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.personal.gameaccountvault",
-      "buildNumber": "13",
+      "buildNumber": "14",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Mở khóa kho lưu trữ tài khoản game cá nhân bằng Face ID",
         "ITSAppUsesNonExemptEncryption": false
@@ -55,14 +55,6 @@
             "android": {
               "foregroundImage": "./assets/icons/icon-lienquan.png",
               "backgroundColor": "#0F172A"
-            }
-          },
-          {
-            "name": "FreeFire",
-            "ios": "./assets/icons/icon-freefire.png",
-            "android": {
-              "foregroundImage": "./assets/icons/icon-freefire.png",
-              "backgroundColor": "#18181B"
             }
           },
           {

@@ -295,7 +295,7 @@ export async function exportPhonesOnlyToExcel(
 }
 
 /**
- * Tạo Workbook Excel (.xlsx) chứa đầy đủ Tài khoản (Liên Quân & Free Fire) + Số điện thoại (SIM)
+ * Tạo Workbook Excel (.xlsx) chứa đầy đủ Tài khoản Liên Quân + Số điện thoại (SIM)
  * và chia sẻ/tải về máy (để người dùng tải thẳng lên Google Drive / Tệp / iCloud).
  */
 export async function exportVaultToExcel(
@@ -304,22 +304,18 @@ export async function exportVaultToExcel(
 ): Promise<{ fileName: string; totalAccounts: number; totalPhones: number }> {
   const wb = XLSX.utils.book_new();
 
-  const lqAccounts = accounts.filter((a) => a.game === 'lienquan');
-  const ffAccounts = accounts.filter((a) => a.game === 'freefire');
-
   const lqSheet = XLSX.utils.json_to_sheet(
-    lqAccounts.length > 0
-      ? buildAccountSheetRows(lqAccounts)
+    accounts.length > 0
+      ? buildAccountSheetRows(accounts)
       : [
           {
-            STT: 1,
+            'Mã Acc': 1,
             Game: 'Liên Quân Mobile',
-            'Tài khoản': '',
-            'Mật khẩu': '',
-            'Số điện thoại': '',
-            'Ngày đổi số': '',
-            Email: '',
-            '2FA / Authenticator': '',
+            'Tài Khoản | MK': '',
+            'SĐT / Ngày Thay Số': '',
+            'AU Nếu Có': '',
+            'Khách Đang Góp': '',
+            'Gmail Đang Cầm Đợi Xoá': '',
             'Tình trạng': 'Chưa bán',
             'Tổng Skin': 0,
             'Skin IDs': '',
@@ -327,41 +323,18 @@ export async function exportVaultToExcel(
         ]
   );
   lqSheet['!cols'] = [
-    { wch: 7 },
+    { wch: 11 },
     { wch: 18 },
+    { wch: 28 },
+    { wch: 28 },
     { wch: 22 },
-    { wch: 18 },
-    { wch: 15 },
-    { wch: 12 },
-    { wch: 24 },
-    { wch: 26 },
+    { wch: 20 },
+    { wch: 30 },
     { wch: 12 },
     { wch: 11 },
     { wch: 24 },
   ];
   XLSX.utils.book_append_sheet(wb, lqSheet, 'LienQuan');
-
-  const ffSheet = XLSX.utils.json_to_sheet(
-    ffAccounts.length > 0
-      ? buildAccountSheetRows(ffAccounts)
-      : [
-          {
-            STT: 1,
-            Game: 'Free Fire',
-            'Tài khoản': '',
-            'Mật khẩu': '',
-            'Số điện thoại': '',
-            'Ngày đổi số': '',
-            Email: '',
-            '2FA / Authenticator': '',
-            'Tình trạng': 'Chưa bán',
-            'Tổng Skin': 0,
-            'Skin IDs': '',
-          },
-        ]
-  );
-  ffSheet['!cols'] = lqSheet['!cols'];
-  XLSX.utils.book_append_sheet(wb, ffSheet, 'FreeFire');
 
   const phoneSheet = XLSX.utils.json_to_sheet(
     phones.length > 0
@@ -385,7 +358,7 @@ export async function exportVaultToExcel(
   XLSX.utils.book_append_sheet(wb, phoneSheet, 'SoDienThoai');
 
   const dateTag = new Date().toISOString().slice(0, 10);
-  const fileName = `kho-acc-game-${dateTag}.xlsx`;
+  const fileName = `kho-acc-lienquan-${dateTag}.xlsx`;
 
   const arrayBuffer = XLSX.write(wb, {
     type: 'array',
@@ -461,27 +434,16 @@ function findColumnKey(
   return null;
 }
 
-function inferSheetGame(sheetName: string, fallback: GameType): GameType {
-  const norm = normalizeVietnameseText(sheetName);
-  if (norm.includes('free') || norm === 'ff' || norm.includes('freefire')) {
-    return 'freefire';
-  }
-  if (norm.includes('lien') || norm === 'lq' || norm.includes('lienquan')) {
-    return 'lienquan';
-  }
-  return fallback;
+function inferSheetGame(_sheetName: string, _fallback: GameType): GameType {
+  return 'lienquan';
 }
 
-function parseAccountRowGame(rawVal: string, sheetDefault: GameType): GameType {
-  const norm = normalizeVietnameseText(rawVal);
-  if (!norm) return sheetDefault;
-  if (norm.includes('free') || norm === 'ff') return 'freefire';
-  if (norm.includes('lien') || norm === 'lq') return 'lienquan';
-  return sheetDefault;
+function parseAccountRowGame(_rawVal: string, _sheetDefault: GameType): GameType {
+  return 'lienquan';
 }
 
 /**
- * Đọc toàn bộ các sheet trong workbook Excel (.xlsx / .xls / .csv) thành danh sách Tài khoản + SĐT (SIM).
+ * Đọc toàn bộ các sheet trong workbook Excel (.xlsx / .xls / .csv) thành danh sách Tài khoản Liên Quân + SĐT (SIM).
  */
 export function parseExcelWorkbookBytes(
   bytes: Uint8Array,
@@ -500,7 +462,7 @@ export function parseExcelWorkbookBytes(
   const accounts: GameAccount[] = [];
   const phoneMap = new Map<string, PhoneNumberRecord>();
   const sheetsRead: string[] = [];
-  const sttCounters: Record<GameType, number> = { lienquan: 1, freefire: 1 };
+  const sttCounters: Record<GameType, number> = { lienquan: 1 };
   const now = Date.now();
 
   for (const sheetName of wb.SheetNames) {
@@ -605,7 +567,7 @@ export function parseExcelWorkbookBytes(
       continue;
     }
 
-    // Sheet Tài khoản (Liên Quân / Free Fire)
+    // Sheet Tài khoản Liên Quân Mobile
     const sttKey = findColumnKey(headers, ['ma acc', 'stt', 'so thu tu', 'ma so', 'id']);
     const gameKey = findColumnKey(headers, ['game', 'tua game']);
     const changeDateKey = findColumnKey(headers, [

@@ -8,6 +8,7 @@ import {
   AppState,
   AppStateStatus,
   FlatList,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -29,23 +30,18 @@ import { SkinCheckerScreen } from './src/components/SkinCheckerScreen';
 import { UpdateModal } from './src/components/UpdateModal';
 import { generateId } from './src/services/cryptoService';
 import {
-  getBundledSkinCatalog,
-  loadActiveSkinCatalog,
-  refreshSkinCatalogFromRemote,
-} from './src/services/skinCatalogService';
-import { getCurrentGoogleUser } from './src/services/supabaseService';
-import { checkAppUpdates } from './src/services/updateService';
-import {
-  getPhoneChangeStatus,
-  normalizePhoneDigits,
-  resolvePhoneAccCount,
-} from './src/utils/phoneParser';
-import {
   exportLienQuanToExcel,
   exportVaultToExcel,
   fetchAndParseExcelFromGoogleLink,
   pickAndParseExcelFile,
 } from './src/services/excelService';
+import {
+  getBundledSkinCatalog,
+  loadActiveSkinCatalog,
+  refreshSkinCatalogFromRemote,
+} from './src/services/skinCatalogService';
+import { getCurrentCloudUser } from './src/services/supabaseService';
+import { checkAppUpdates } from './src/services/updateService';
 import {
   DEFAULT_SETTINGS,
   loadPhoneRecords,
@@ -61,17 +57,23 @@ import {
 import {
   AccountDraft,
   AppVersionManifest,
+  CloudUserProfile,
   FilterStatus,
   GAME_LABELS,
   GameAccount,
   GameSkinItem,
   GameType,
-  GoogleUserProfile,
   PhoneNumberDraft,
   PhoneNumberRecord,
   SortOrder,
   VaultSettings,
 } from './src/types/account';
+import { getAppIconOption } from './src/utils/appIcons';
+import {
+  getPhoneChangeStatus,
+  normalizePhoneDigits,
+  resolvePhoneAccCount,
+} from './src/utils/phoneParser';
 
 function VaultApp() {
   const [accounts, setAccounts] = useState<GameAccount[]>([]);
@@ -81,7 +83,7 @@ function VaultApp() {
   const [isLocked, setIsLocked] = useState(false);
   const [isPrivacyCurtain, setIsPrivacyCurtain] = useState(false);
 
-  // Phân luồng 2 tựa game: null = màn hình Chọn Game (Liên Quân / Free Fire)
+  // null = màn hình Sảnh chính, 'lienquan' = danh sách tài khoản Liên Quân Mobile
   const [activeGame, setActiveGame] = useState<GameType | null>(null);
   const [skinCheckerActive, setSkinCheckerActive] = useState(false);
   const [phoneManagerActive, setPhoneManagerActive] = useState(false);
@@ -107,8 +109,8 @@ function VaultApp() {
   const [editingAccount, setEditingAccount] = useState<GameAccount | null>(null);
   const [settingsVisible, setSettingsVisible] = useState(false);
 
-  // Google Auth & Kiểm tra Cập nhật
-  const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  // Cloud Sync (Mã Đồng Bộ / Email) & Kiểm tra Cập nhật
+  const [googleUser, setGoogleUser] = useState<CloudUserProfile | null>(null);
   const [googleModalVisible, setGoogleModalVisible] = useState(false);
   const [isFirstOnboarding, setIsFirstOnboarding] = useState(false);
   const [skinCatalog, setSkinCatalog] = useState<GameSkinItem[]>(() =>
@@ -160,7 +162,7 @@ function VaultApp() {
     [showToast]
   );
 
-  // Nạp dữ liệu, phiên đăng nhập Google và kiểm tra bản cập nhật khi khởi động
+  // Nạp dữ liệu, phiên đồng bộ Cloud và kiểm tra bản cập nhật khi khởi động
   useEffect(() => {
     (async () => {
       try {
@@ -168,25 +170,25 @@ function VaultApp() {
           loadedSettings,
           loadedAccounts,
           loadedPhones,
-          existingGoogleUser,
+          existingCloudUser,
           cachedSkins,
         ] = await Promise.all([
           loadVaultSettings(),
           loadVaultAccounts(),
           loadPhoneRecords(),
-          getCurrentGoogleUser().catch(() => null),
+          getCurrentCloudUser().catch(() => null),
           loadActiveSkinCatalog().catch(() => getBundledSkinCatalog()),
         ]);
 
         setSettings(loadedSettings);
         setAccounts(loadedAccounts);
         setPhones(loadedPhones);
-        setGoogleUser(existingGoogleUser);
+        setGoogleUser(existingCloudUser);
         setSkinCatalog(cachedSkins);
 
         if (loadedSettings.biometricEnabled || loadedSettings.pinEnabled) {
           setIsLocked(true);
-        } else if (!loadedSettings.hasSeenAuthOnboarding && !existingGoogleUser) {
+        } else if (!loadedSettings.hasSeenAuthOnboarding && !existingCloudUser) {
           setIsFirstOnboarding(true);
           setGoogleModalVisible(true);
         }
@@ -309,8 +311,7 @@ function VaultApp() {
     if (drafts.length === 0) return;
     const baseTs = Date.now();
     const usedSttsByGame: Record<GameType, Set<number>> = {
-      lienquan: new Set(accounts.filter((a) => a.game === 'lienquan').map((a) => a.stt)),
-      freefire: new Set(accounts.filter((a) => a.game === 'freefire').map((a) => a.stt)),
+      lienquan: new Set(accounts.map((a) => a.stt)),
     };
 
     const newRecords: GameAccount[] = drafts.map((draft, i) => {
@@ -426,8 +427,7 @@ function VaultApp() {
   ): GameAccount[] => {
     const existingById = new Map(baseAccounts.map((a) => [a.id, a]));
     const usedSttsByGame: Record<GameType, Set<number>> = {
-      lienquan: new Set(baseAccounts.filter((a) => a.game === 'lienquan').map((a) => a.stt)),
-      freefire: new Set(baseAccounts.filter((a) => a.game === 'freefire').map((a) => a.stt)),
+      lienquan: new Set(baseAccounts.map((a) => a.stt)),
     };
     const existingByUserGame = new Map<string, GameAccount>();
     for (const acc of baseAccounts) {
@@ -775,6 +775,7 @@ function VaultApp() {
           accounts={accounts}
           phones={phones}
           googleUser={googleUser}
+          preferredIcon={settings.preferredIcon}
           hasUpdate={hasUpdate}
           updateManifest={updateManifest}
           canLock={settings.biometricEnabled || settings.pinEnabled}
@@ -803,7 +804,7 @@ function VaultApp() {
           onLockNow={() => setIsLocked(true)}
         />
       ) : (
-        /* MÀN HÌNH DANH SÁCH TÀI KHOẢN CỦA TỰA GAME ĐÃ CHỌN */
+        /* MÀN HÌNH DANH SÁCH TÀI KHOẢN LIÊN QUÂN MOBILE */
         <>
           <View style={styles.vaultHeader}>
             <Pressable
@@ -812,37 +813,16 @@ function VaultApp() {
               hitSlop={8}
             >
               <Ionicons name="chevron-back" size={22} color="#38BDF8" />
-              <Text style={styles.backHubText}>Kho</Text>
+              <Text style={styles.backHubText}>Sảnh</Text>
             </Pressable>
 
-            {/* Thanh chuyển nhanh giữa Liên Quân & Free Fire */}
-            <View style={styles.quickGamePillWrap}>
-              {(['lienquan', 'freefire'] as GameType[]).map((g) => {
-                const isSelected = activeGame === g;
-                const info = GAME_LABELS[g];
-                return (
-                  <Pressable
-                    key={g}
-                    onPress={() => {
-                      setActiveGame(g);
-                      setFormTargetGame(g);
-                    }}
-                    style={[
-                      styles.quickGameTab,
-                      isSelected && { backgroundColor: '#1E293B' },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.quickGameTabText,
-                        isSelected && { color: info.accent, fontWeight: '800' },
-                      ]}
-                    >
-                      {info.short}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{ color: '#F59E0B', fontSize: 15, fontWeight: '900' }}
+                numberOfLines={1}
+              >
+                Liên Quân Mobile
+              </Text>
             </View>
 
             <View style={styles.headerActions}>
@@ -1097,7 +1077,7 @@ function VaultApp() {
         onToast={showToast}
       />
 
-      {/* Modal Đăng nhập Google (Có thể bỏ qua dùng Offline) */}
+      {/* Modal Đồng bộ 2 thiết bị (Mã Đồng Bộ / Email & Mật khẩu) */}
       <GoogleAuthModal
         visible={googleModalVisible}
         isFirstOnboarding={isFirstOnboarding}
@@ -1107,16 +1087,23 @@ function VaultApp() {
             await handleUpdateSettings({ ...settings, hasSeenAuthOnboarding: true });
           }
         }}
-        onSignedIn={async (profile, cloudAccounts) => {
+        onSignedIn={async (profile, cloudAccounts, cloudPhones) => {
           setGoogleUser(profile);
           setGoogleModalVisible(false);
           if (!settings.hasSeenAuthOnboarding) {
             await handleUpdateSettings({ ...settings, hasSeenAuthOnboarding: true });
           }
-          if (cloudAccounts && cloudAccounts.length > 0) {
-            await handleImportAccounts(cloudAccounts, 'merge');
-          } else if (accounts.length > 0) {
-            await performSilentAutoBackup(accounts, 'auto_change');
+          const hasCloudData =
+            (cloudAccounts && cloudAccounts.length > 0) ||
+            (cloudPhones && cloudPhones.length > 0);
+          if (hasCloudData) {
+            await handleImportExcelBundle(
+              cloudAccounts || [],
+              cloudPhones || [],
+              'merge'
+            );
+          } else if (accounts.length > 0 || phones.length > 0) {
+            await performSilentAutoBackup(accounts, 'auto_change', phones);
           }
         }}
         onToast={showToast}
@@ -1128,6 +1115,7 @@ function VaultApp() {
         manifest={updateManifest}
         hasOtaUpdate={hasOtaUpdate}
         accounts={accounts}
+        phones={phones}
         googleUser={googleUser}
         onClose={() => setUpdateModalVisible(false)}
         onToast={showToast}
@@ -1224,8 +1212,11 @@ function VaultApp() {
       {/* Màn chắn chống nhìn trộm đa nhiệm iOS */}
       {isPrivacyCurtain && (
         <View style={styles.privacyCurtain}>
-          <Ionicons name="shield-half" size={48} color="#38BDF8" />
-          <Text style={styles.privacyCurtainTitle}>Kho Acc Game</Text>
+          <Image
+            source={getAppIconOption(settings.preferredIcon).source}
+            style={{ width: 68, height: 68, borderRadius: 18 }}
+          />
+          <Text style={styles.privacyCurtainTitle}>Kho Acc Liên Quân</Text>
         </View>
       )}
     </SafeAreaView>

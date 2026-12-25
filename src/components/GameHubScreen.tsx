@@ -3,18 +3,21 @@ import React from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CURRENT_APP_VERSION } from '../services/updateService';
 import {
+  AppIconKey,
   AppVersionManifest,
+  CloudUserProfile,
   GameAccount,
   GameType,
-  GoogleUserProfile,
   PhoneNumberRecord,
 } from '../types/account';
+import { getAppIconOption } from '../utils/appIcons';
 import { normalizePhoneDigits, resolvePhoneAccCount } from '../utils/phoneParser';
 
 interface GameHubScreenProps {
   accounts: GameAccount[];
   phones: PhoneNumberRecord[];
-  googleUser: GoogleUserProfile | null;
+  googleUser: CloudUserProfile | null;
+  preferredIcon?: AppIconKey;
   hasUpdate: boolean;
   updateManifest: AppVersionManifest | null;
   canLock: boolean;
@@ -32,6 +35,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   accounts,
   phones,
   googleUser,
+  preferredIcon,
   hasUpdate,
   updateManifest,
   canLock,
@@ -44,13 +48,9 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   onOpenUpdate,
   onLockNow,
 }) => {
-  const lqAccounts = accounts.filter((a) => a.game === 'lienquan');
-  const lqAvailable = lqAccounts.filter((a) => !a.isSold).length;
-  const lqSold = lqAccounts.length - lqAvailable;
-
-  const ffAccounts = accounts.filter((a) => a.game === 'freefire');
-  const ffAvailable = ffAccounts.filter((a) => !a.isSold).length;
-  const ffSold = ffAccounts.length - ffAvailable;
+  const lqAvailable = accounts.filter((a) => !a.isSold).length;
+  const lqSold = accounts.length - lqAvailable;
+  const currentIconOpt = getAppIconOption(preferredIcon);
 
   let phonesUnder3 = 0;
   let phonesFull3 = 0;
@@ -66,9 +66,12 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
     <ScrollView contentContainerStyle={styles.container}>
       {/* Thanh đỉnh */}
       <View style={styles.header}>
-        <View>
-          <Text style={styles.appTitle}>Kho Acc Game</Text>
-          <Text style={styles.appSub}>Chọn kho game để quản lý & nhập tài khoản</Text>
+        <View style={styles.headerBrandRow}>
+          <Image source={currentIconOpt.source} style={styles.headerBrandIcon} />
+          <View>
+            <Text style={styles.appTitle}>Kho Acc Liên Quân</Text>
+            <Text style={styles.appSub}>Quản lý tài khoản, SIM & định giá trang phục</Text>
+          </View>
         </View>
 
         <View style={styles.headerBtns}>
@@ -107,25 +110,25 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         </Pressable>
       )}
 
-      {/* Thanh trạng thái Google / Tự động sao lưu */}
+      {/* Thanh trạng thái Đồng bộ Cloud 2 thiết bị */}
       <Pressable
         onPress={googleUser ? onOpenSettings : onOpenGoogle}
         style={styles.syncStatusBar}
       >
         <Ionicons
-          name={googleUser ? 'cloud-done' : 'shield-checkmark-outline'}
+          name={googleUser ? 'cloud-done' : 'sync-circle-outline'}
           size={17}
           color={googleUser ? '#34D399' : '#38BDF8'}
         />
         <Text style={styles.syncStatusText} numberOfLines={1}>
           {googleUser
-            ? `Google Cloud: ${googleUser.email} (Tự động sao lưu bật)`
-            : 'Chế độ Offline (Tự sao lưu trên máy • Bấm để gắn Google)'}
+            ? `Đồng bộ Cloud: ${googleUser.label} (Đang bật)`
+            : 'Chế độ Offline • Bấm để đồng bộ 2 máy (Mã Đồng Bộ / Email)'}
         </Text>
         <Ionicons name="chevron-forward" size={15} color="#64748B" />
       </Pressable>
 
-      {/* THẺ 1: LIÊN QUÂN MOBILE */}
+      {/* THẺ CHÍNH: LIÊN QUÂN MOBILE */}
       <Pressable
         onPress={() => onSelectGame('lienquan')}
         style={({ pressed }) => [
@@ -140,11 +143,11 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
             style={styles.gameThumb}
           />
           <View style={{ flex: 1 }}>
-            <Text style={styles.lqTag}>KHO TÀI KHOẢN #1</Text>
+            <Text style={styles.lqTag}>KHO TÀI KHOẢN CHÍNH</Text>
             <Text style={styles.gameName}>Liên Quân Mobile</Text>
             <Text style={styles.gameStats}>
               Sẵn kho: <Text style={styles.greenNum}>{lqAvailable}</Text> • Đã bán:{' '}
-              <Text style={styles.mutedNum}>{lqSold}</Text> • Tổng: {lqAccounts.length}
+              <Text style={styles.mutedNum}>{lqSold}</Text> • Tổng: {accounts.length}
             </Text>
           </View>
           <Ionicons name="chevron-forward-circle" size={28} color="#F59E0B" />
@@ -172,53 +175,6 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         </View>
       </Pressable>
 
-      {/* THẺ 2: FREE FIRE */}
-      <Pressable
-        onPress={() => onSelectGame('freefire')}
-        style={({ pressed }) => [
-          styles.gameCard,
-          styles.ffCard,
-          pressed && { opacity: 0.9 },
-        ]}
-      >
-        <View style={styles.gameCardTop}>
-          <Image
-            source={require('../../assets/icons/icon-freefire.png')}
-            style={styles.gameThumb}
-          />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.ffTag}>KHO TÀI KHOẢN #2</Text>
-            <Text style={styles.gameName}>Free Fire</Text>
-            <Text style={styles.gameStats}>
-              Sẵn kho: <Text style={styles.greenNum}>{ffAvailable}</Text> • Đã bán:{' '}
-              <Text style={styles.mutedNum}>{ffSold}</Text> • Tổng: {ffAccounts.length}
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward-circle" size={28} color="#F97316" />
-        </View>
-
-        <View style={styles.gameCardActions}>
-          <Pressable
-            onPress={() => onSelectGame('freefire')}
-            style={styles.enterVaultBtn}
-          >
-            <Ionicons name="list-outline" size={16} color="#F8FAFC" />
-            <Text style={styles.enterVaultText}>Mở danh sách</Text>
-          </Pressable>
-
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              onQuickAddGame('freefire');
-            }}
-            style={[styles.quickAddBtn, { backgroundColor: '#F97316' }]}
-          >
-            <Ionicons name="add-circle-outline" size={17} color="#0B1120" />
-            <Text style={styles.quickAddText}>Nhập Acc Free Fire</Text>
-          </Pressable>
-        </View>
-      </Pressable>
-
       {/* THẺ CHUYÊN BIỆT: QUẢN LÝ SỐ ĐIỆN THOẠI (SIM & ĐẾM TỐI ĐA 3 ACC) */}
       <Pressable
         onPress={onOpenPhoneManager}
@@ -231,11 +187,11 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
           <Ionicons name="call" size={22} color="#10B981" />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.phoneHubTag}>QUẢN LÝ SIM & EXCEL GOOGLE</Text>
+          <Text style={styles.phoneHubTag}>QUẢN LÝ SIM & CHECK TỰ ĐỘNG</Text>
           <Text style={styles.checkerTitle}>Số Điện Thoại ({phones.length})</Text>
           <Text style={styles.checkerSub}>
             Còn chỗ (&lt;3): <Text style={{ color: '#10B981', fontWeight: '800' }}>{phonesUnder3}</Text> • Đủ 3 acc:{' '}
-            <Text style={{ color: '#EF4444', fontWeight: '800' }}>{phonesFull3}</Text> • Nhập/Xuất Excel
+            <Text style={{ color: '#EF4444', fontWeight: '800' }}>{phonesFull3}</Text> • Check nối tiếp
           </Text>
         </View>
         <View style={[styles.checkerGoPill, { backgroundColor: '#10B981' }]}>
@@ -244,7 +200,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
         </View>
       </Pressable>
 
-      {/* THẺ CHUYÊN BIỆT: KIỂM TRA & ĐỊNH GIÁ SKIN LIÊN QUÂN (TÁCH RIÊNG) */}
+      {/* THẺ CHUYÊN BIỆT: KIỂM TRA & ĐỊNH GIÁ SKIN LIÊN QUÂN */}
       <Pressable
         onPress={onOpenSkinChecker}
         style={({ pressed }) => [
@@ -269,7 +225,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
       </Pressable>
 
       <Text style={styles.footerText}>
-        Kho Acc Game v{CURRENT_APP_VERSION} • Bảo mật AES-256 & 2FA TOTP
+        Kho Acc Liên Quân v{CURRENT_APP_VERSION} • Bảo mật AES-256 & 2FA TOTP
       </Text>
     </ScrollView>
   );
@@ -286,9 +242,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 14,
   },
+  headerBrandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    flex: 1,
+  },
+  headerBrandIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
   appTitle: {
     color: '#F8FAFC',
-    fontSize: 25,
+    fontSize: 22,
     fontWeight: '900',
     letterSpacing: -0.4,
   },

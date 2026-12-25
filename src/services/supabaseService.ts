@@ -1,32 +1,48 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import * as Linking from 'expo-linking';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 import {
+  CloudUserProfile,
   GameAccount,
-  GoogleUserProfile,
   PhoneNumberRecord,
   VaultPayload,
 } from '../types/account';
-import { decryptBackupWithPassword, encryptBackupWithPassword } from './cryptoService';
+import {
+  decryptBackupWithPassword,
+  encryptBackupWithPassword,
+  getSecureRandomBytes,
+} from './cryptoService';
 
 WebBrowser.maybeCompleteAuthSession();
 
 const SUPABASE_CONFIG_KEY = 'game_vault_supabase_config_v1';
 const SUPABASE_AUTH_PREFIX = 'gv_sb_auth_';
+const SYNC_KEY_STORAGE_ID = 'game_vault_sync_key_v1';
+const SYNC_KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export interface SupabaseCustomConfig {
   url: string;
   anonKey: string;
 }
 
-// Adapter lưu phiên đăng nhập Google an toàn trên thiết bị
-const secureAuthStorage = {
+const chunkAwareAuthStorage = {
   getItem: async (key: string): Promise<string | null> => {
     const safeKey = (SUPABASE_AUTH_PREFIX + key).replace(/[^a-zA-Z0-9._-]/g, '_');
     if (Platform.OS === 'web') {
       return globalThis.localStorage?.getItem(safeKey) ?? null;
+    }
+    const chunkStr = await SecureStore.getItemAsync(`${safeKey}_chunks`);
+    if (chunkStr) {
+      const count = Number(chunkStr);
+      let out = '';
+      for (let i = 0; i < count; i++) {
+        out += (await SecureStore.getItemAsync(`${safeKey}_${i}`)) || '';
+      }
+      return out || null;
     }
     return SecureStore.getItemAsync(safeKey);
   },
@@ -36,7 +52,6 @@ const secureAuthStorage = {
       globalThis.localStorage?.setItem(safeKey, value);
       return;
     }
-    // SecureStore giới hạn ~2048 byte mỗi mục; chia nhỏ nếu JWT session lớn hơn
     if (value.length <= 1800) {
       await SecureStore.setItemAsync(safeKey, value);
       await SecureStore.deleteItemAsync(`${safeKey}_chunks`);
@@ -44,7 +59,10 @@ const secureAuthStorage = {
       const chunks = Math.ceil(value.length / 1800);
       await SecureStore.setItemAsync(`${safeKey}_chunks`, String(chunks));
       for (let i = 0; i < chunks; i++) {
-        await SecureStore.setItemAsync(`${safeKey}_${i}`, value.slice(i * 1800, (i + 1) * 1800));
+        await SecureStore.setItemAsync(
+          `${safeKey}_${i}`,
+          value.slice(i * 1800, (i + 1) * 1800)
+        );
       }
     }
   },
@@ -63,27 +81,6 @@ const secureAuthStorage = {
       await SecureStore.deleteItemAsync(`${safeKey}_chunks`);
     }
     await SecureStore.deleteItemAsync(safeKey);
-  },
-};
-
-// Sửa getItem để ghép các chunk nếu phiên đăng nhập dài hơn 1800 byte
-const chunkAwareAuthStorage = {
-  ...secureAuthStorage,
-  getItem: async (key: string): Promise<string | null> => {
-    const safeKey = (SUPABASE_AUTH_PREFIX + key).replace(/[^a-zA-Z0-9._-]/g, '_');
-    if (Platform.OS === 'web') {
-      return globalThis.localStorage?.getItem(safeKey) ?? null;
-    }
-    const chunkStr = await SecureStore.getItemAsync(`${safeKey}_chunks`);
-    if (chunkStr) {
-      const count = Number(chunkStr);
-      let out = '';
-      for (let i = 0; i < count; i++) {
-        out += (await SecureStore.getItemAsync(`${safeKey}_${i}`)) || '';
-      }
-      return out || null;
-    }
-    return SecureStore.getItemAsync(safeKey);
   },
 };
 
@@ -150,27 +147,228 @@ export async function getSupabaseClient(): Promise<SupabaseClient | null> {
   return cachedClient;
 }
 
-export async function getCurrentGoogleUser(): Promise<GoogleUserProfile | null> {
+/**
+ * Sinh Mã Đồng Bộ (Sync Key) ngẫu nhiên an toàn (16 ký tự nhóm 4: KAG-XXXX-XXXX-XXXX-XXXX).
+ */
+export function generateSyncKey(): string {
+  const bytes = getSecureRandomBytes(16);
+  let chars = '';
+  for (let i = 0; i < 16; i++) {
+    chars += SYNC_KEY_ALPHABET[bytes[i] % SYNC_KEY_ALPHABET.length];
+  }
+  return `KAG-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+}
+
+export function normalizeSyncKey(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function maskSyncKey(key: string): string {
+  const clean = normalizeSyncKey(key);
+  if (clean.length <= 10) return clean;
+  return `${clean.slice(0, 8)}••••${clean.slice(-4)}`;
+}
+
+function deriveSyncRoomHash(syncKey: string): string {
+  const clean = normalizeSyncKey(syncKey);
+  return bytesToHex(sha256(utf8ToBytes(`khoaccgame_sync_room_v1:${clean}`)));
+}
+
+export async function getStoredSyncKey(): Promise<string | null> {
+  try {
+    const raw =
+      Platform.OS === 'web'
+        ? globalThis.localStorage?.getItem(SYNC_KEY_STORAGE_ID) ?? null
+        : await SecureStore.getItemAsync(SYNC_KEY_STORAGE_ID);
+    return raw ? normalizeSyncKey(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveStoredSyncKey(syncKey: string): Promise<void> {
+  const clean = normalizeSyncKey(syncKey);
+  if (Platform.OS === 'web') {
+    globalThis.localStorage?.setItem(SYNC_KEY_STORAGE_ID, clean);
+  } else {
+    await SecureStore.setItemAsync(SYNC_KEY_STORAGE_ID, clean, {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    });
+  }
+}
+
+async function clearStoredSyncKey(): Promise<void> {
+  if (Platform.OS === 'web') {
+    globalThis.localStorage?.removeItem(SYNC_KEY_STORAGE_ID);
+  } else {
+    await SecureStore.deleteItemAsync(SYNC_KEY_STORAGE_ID);
+  }
+}
+
+function buildSyncKeyProfile(syncKey: string): CloudUserProfile {
+  const masked = maskSyncKey(syncKey);
+  return {
+    id: `sync_${deriveSyncRoomHash(syncKey).slice(0, 16)}`,
+    provider: 'sync_key',
+    label: `Mã đồng bộ: ${masked}`,
+    syncKeyPreview: masked,
+  };
+}
+
+/**
+ * Kết nối đồng bộ 2 thiết bị bằng Mã Đồng Bộ (Sync Key) — không cần đăng nhập Google hay Email.
+ */
+export async function connectWithSyncKey(rawKey: string): Promise<CloudUserProfile> {
+  const supabase = await getSupabaseClient();
+  if (!supabase) {
+    throw new Error(
+      'Chưa cấu hình cổng Supabase Cloud. Vui lòng dán Supabase Project URL & Anon Key bên dưới.'
+    );
+  }
+
+  const clean = normalizeSyncKey(rawKey);
+  if (clean.length < 10) {
+    throw new Error('Mã đồng bộ phải có ít nhất 10 ký tự (VD: KAG-XXXX-XXXX-XXXX-XXXX)');
+  }
+
+  // Kiểm tra nhanh bảng sync_rooms có truy cập được không
+  const roomHash = deriveSyncRoomHash(clean);
+  const { error } = await supabase
+    .from('sync_rooms')
+    .select('room_hash')
+    .eq('room_hash', roomHash)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(
+      `Không kết nối được bảng sync_rooms trên Supabase (${error.message}). Hãy chạy lại file supabase-setup.sql trong SQL Editor.`
+    );
+  }
+
+  await saveStoredSyncKey(clean);
+  return buildSyncKeyProfile(clean);
+}
+
+/**
+ * Đăng nhập bằng Email & Mật khẩu (không cần Google).
+ */
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<CloudUserProfile> {
+  const supabase = await getSupabaseClient();
+  if (!supabase) {
+    throw new Error(
+      'Chưa cấu hình cổng Supabase Cloud. Vui lòng dán Supabase Project URL & Anon Key bên dưới.'
+    );
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Vui lòng nhập địa chỉ Email hợp lệ');
+  }
+  if (password.length < 6) {
+    throw new Error('Mật khẩu cần ít nhất 6 ký tự');
+  }
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  });
+
+  if (error || !data.user) {
+    throw new Error(error?.message || 'Email hoặc mật khẩu không chính xác');
+  }
+
+  await clearStoredSyncKey();
+  return {
+    id: data.user.id,
+    provider: 'email',
+    label: data.user.email || cleanEmail,
+    email: data.user.email || cleanEmail,
+    name: data.user.user_metadata?.full_name || data.user.user_metadata?.name,
+  };
+}
+
+/**
+ * Đăng ký tài khoản đồng bộ mới bằng Email & Mật khẩu (không cần Google).
+ */
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string
+): Promise<CloudUserProfile> {
+  const supabase = await getSupabaseClient();
+  if (!supabase) {
+    throw new Error(
+      'Chưa cấu hình cổng Supabase Cloud. Vui lòng dán Supabase Project URL & Anon Key bên dưới.'
+    );
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Vui lòng nhập địa chỉ Email hợp lệ');
+  }
+  if (password.length < 6) {
+    throw new Error('Mật khẩu cần ít nhất 6 ký tự');
+  }
+
+  const { data, error } = await supabase.auth.signUp({
+    email: cleanEmail,
+    password,
+  });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  if (!data.session || !data.user) {
+    throw new Error(
+      'Đã tạo tài khoản! Hãy mở hộp thư Email để xác nhận (hoặc tắt Confirm Email trong Supabase Auth) rồi bấm Đăng nhập.'
+    );
+  }
+
+  await clearStoredSyncKey();
+  return {
+    id: data.user.id,
+    provider: 'email',
+    label: data.user.email || cleanEmail,
+    email: data.user.email || cleanEmail,
+  };
+}
+
+/**
+ * Lấy thông tin phiên đồng bộ hiện tại (ưu tiên Mã Đồng Bộ Sync Key -> phiên Email/Google).
+ */
+export async function getCurrentCloudUser(): Promise<CloudUserProfile | null> {
   const supabase = await getSupabaseClient();
   if (!supabase) return null;
+
+  const syncKey = await getStoredSyncKey();
+  if (syncKey) {
+    return buildSyncKeyProfile(syncKey);
+  }
 
   const { data } = await supabase.auth.getSession();
   const user = data.session?.user;
   if (!user) return null;
 
+  const isGoogle = user.app_metadata?.provider === 'google';
   return {
     id: user.id,
-    email: user.email || 'Tài khoản Google',
+    provider: isGoogle ? 'google' : 'email',
+    label: user.email || 'Tài khoản Cloud',
+    email: user.email || undefined,
     name: user.user_metadata?.full_name || user.user_metadata?.name,
     avatarUrl: user.user_metadata?.avatar_url,
   };
 }
 
+/** Alias tương thích ngược */
+export const getCurrentGoogleUser = getCurrentCloudUser;
+
 /**
- * Đăng nhập Google qua trình duyệt hệ thống an toàn (ASWebAuthenticationSession trên iOS)
- * Hoạt động ổn định ngay cả khi ứng dụng được ký lại qua ESign / Feather / GBox.
+ * Đăng nhập Google OAuth (tùy chọn phụ, giữ tương thích cho ai đã dùng trước đó).
  */
-export async function signInWithGoogle(): Promise<GoogleUserProfile> {
+export async function signInWithGoogle(): Promise<CloudUserProfile> {
   const supabase = await getSupabaseClient();
   if (!supabase) {
     throw new Error(
@@ -205,7 +403,6 @@ export async function signInWithGoogle(): Promise<GoogleUserProfile> {
     throw new Error('Đã hủy đăng nhập Google');
   }
 
-  // Trích xuất access_token & refresh_token hoặc code từ callback URL
   const callbackUrl = res.url;
   const hashPart = callbackUrl.includes('#') ? callbackUrl.split('#')[1] : '';
   const queryPart = callbackUrl.includes('?') ? callbackUrl.split('?')[1].split('#')[0] : '';
@@ -229,48 +426,75 @@ export async function signInWithGoogle(): Promise<GoogleUserProfile> {
     throw new Error('Không nhận được mã xác thực từ Google');
   }
 
-  const profile = await getCurrentGoogleUser();
+  await clearStoredSyncKey();
+  const profile = await getCurrentCloudUser();
   if (!profile) {
     throw new Error('Đăng nhập thành công nhưng không đọc được thông tin tài khoản');
   }
   return profile;
 }
 
-export async function signOutGoogle(): Promise<void> {
+export async function signOutCloud(): Promise<void> {
+  await clearStoredSyncKey();
   const supabase = await getSupabaseClient();
   if (supabase) {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut().catch(() => {});
   }
 }
 
-/**
- * Khóa mã hóa đám mây dẫn xuất riêng theo định danh Google UID (AES-256-GCM đầu cuối).
- */
+export const signOutGoogle = signOutCloud;
+
 function deriveCloudKeySecret(userId: string): string {
   return `khoaccgame_e2ee_v1_${userId}`;
 }
 
 /**
- * Tự động sao lưu ngầm toàn bộ danh sách tài khoản đã mã hóa AES-256 lên Supabase Cloud.
+ * Tự động sao lưu ngầm toàn bộ danh sách tài khoản + SĐT đã mã hóa AES-256 lên Supabase Cloud.
+ * Hoạt động với cả Mã Đồng Bộ (Sync Key) và tài khoản Email/Mật khẩu.
  */
-export async function syncVaultToGoogleCloud(
+export async function syncVaultToCloud(
   accounts: GameAccount[],
-  appVersion: string = '1.4.0',
+  appVersion: string = '1.6.0',
   phones?: PhoneNumberRecord[]
 ): Promise<boolean> {
   const supabase = await getSupabaseClient();
   if (!supabase) return false;
 
-  const { data } = await supabase.auth.getSession();
-  const user = data.session?.user;
-  if (!user) return false;
-
   const payload: VaultPayload = {
     version: 2,
     accounts,
-    phones,
+    phones: phones || [],
     updatedAt: Date.now(),
   };
+
+  const syncKey = await getStoredSyncKey();
+  if (syncKey) {
+    const roomHash = deriveSyncRoomHash(syncKey);
+    const encryptedPayload = await encryptBackupWithPassword(
+      JSON.stringify(payload),
+      syncKey
+    );
+    const { error } = await supabase.from('sync_rooms').upsert(
+      {
+        room_hash: roomHash,
+        encrypted_payload: encryptedPayload,
+        account_count: accounts.length,
+        phone_count: phones?.length || 0,
+        app_version: appVersion,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'room_hash' }
+    );
+    if (error) {
+      console.warn('Sync room auto-backup warning:', error.message);
+      return false;
+    }
+    return true;
+  }
+
+  const { data } = await supabase.auth.getSession();
+  const user = data.session?.user;
+  if (!user) return false;
 
   const encryptedPayload = await encryptBackupWithPassword(
     JSON.stringify(payload),
@@ -296,16 +520,46 @@ export async function syncVaultToGoogleCloud(
   return true;
 }
 
+export const syncVaultToGoogleCloud = syncVaultToCloud;
+
 /**
- * Tải và giải mã bản sao lưu gần nhất từ tài khoản Google Cloud.
+ * Tải và giải mã bản sao lưu gần nhất (gồm cả Tài khoản + SĐT) từ Cloud.
  */
-export async function pullVaultFromGoogleCloud(): Promise<{
+export async function pullVaultFromCloud(): Promise<{
   accounts: GameAccount[];
   phones: PhoneNumberRecord[];
   updatedAt: string;
 } | null> {
   const supabase = await getSupabaseClient();
   if (!supabase) return null;
+
+  const syncKey = await getStoredSyncKey();
+  if (syncKey) {
+    const roomHash = deriveSyncRoomHash(syncKey);
+    const { data, error } = await supabase
+      .from('sync_rooms')
+      .select('encrypted_payload, updated_at')
+      .eq('room_hash', roomHash)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(`Không thể tải bản đồng bộ Sync Key: ${error.message}`);
+    }
+    if (!data || !data.encrypted_payload) {
+      return null;
+    }
+
+    const decryptedJson = await decryptBackupWithPassword(
+      data.encrypted_payload,
+      syncKey
+    );
+    const parsed = JSON.parse(decryptedJson) as VaultPayload;
+    return {
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      phones: Array.isArray(parsed.phones) ? parsed.phones : [],
+      updatedAt: data.updated_at,
+    };
+  }
 
   const { data: sessionData } = await supabase.auth.getSession();
   const user = sessionData.session?.user;
@@ -335,3 +589,5 @@ export async function pullVaultFromGoogleCloud(): Promise<{
     updatedAt: data.updated_at,
   };
 }
+
+export const pullVaultFromGoogleCloud = pullVaultFromCloud;

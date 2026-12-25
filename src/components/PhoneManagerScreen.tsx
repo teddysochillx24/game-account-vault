@@ -32,9 +32,9 @@ import {
   normalizePhoneDigits,
   resolvePhoneAccCount,
 } from '../utils/phoneParser';
-import { GarenaRecoveryModal } from './GarenaRecoveryModal';
+import { GarenaRecoveryModal, SimCheckQueueItem } from './GarenaRecoveryModal';
 
-type PhoneFilter = 'all' | 'under3' | 'full3' | 'expiring';
+type PhoneFilter = 'all' | 'unchecked' | 'under3' | 'full3' | 'expiring';
 
 const MAX_ACC_PER_PHONE = 3;
 
@@ -120,29 +120,44 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   const [googleUrl, setGoogleUrl] = useState(defaultSheetUrl);
   const [busy, setBusy] = useState(false);
   const [garenaTarget, setGarenaTarget] = useState<ComputedPhoneStatus | null>(null);
+  const [garenaQueue, setGarenaQueue] = useState<SimCheckQueueItem[]>([]);
+  const [garenaQueueIndex, setGarenaQueueIndex] = useState(0);
 
-  const handleSetCountExact = async (item: ComputedPhoneStatus, exactCount: number) => {
+  const handleSetCountExact = async (
+    item: ComputedPhoneStatus,
+    exactCount: number,
+    markChecked: boolean = false
+  ) => {
     const nextCount = Math.max(0, Math.min(3, exactCount));
+    const checkedTs = markChecked ? Date.now() : item.record.lastCheckedAt;
     const updatedDraft: PhoneNumberDraft = {
       phone: item.record.phone,
       importedAccCount: nextCount,
       isManualCount: true,
+      lastCheckedAt: checkedTs,
       simExpiryDate: item.record.simExpiryDate,
       carrier: item.record.carrier,
       note: item.record.note,
     };
     await onSavePhone(updatedDraft, item.record.id);
-    setCheckedStatus({
-      ...item,
-      record: { ...item.record, importedAccCount: nextCount, isManualCount: true },
-      accCount: nextCount,
-      isFull: nextCount >= MAX_ACC_PER_PHONE,
-    });
+    if (checkedStatus && checkedStatus.record.id === item.record.id) {
+      setCheckedStatus({
+        ...item,
+        record: {
+          ...item.record,
+          importedAccCount: nextCount,
+          isManualCount: true,
+          lastCheckedAt: checkedTs,
+        },
+        accCount: nextCount,
+        isFull: nextCount >= MAX_ACC_PER_PHONE,
+      });
+    }
     onToast(`Đã cập nhật ${item.record.phone}: ${nextCount}/3 acc`);
   };
 
   const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
-    await handleSetCountExact(item, item.accCount + delta);
+    await handleSetCountExact(item, item.accCount + delta, false);
   };
 
   const computedList = useMemo(
@@ -157,17 +172,19 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   );
 
   const stats = useMemo(() => {
+    const unchecked = computedList.filter((i) => !i.record.lastCheckedAt).length;
     const under3 = computedList.filter((i) => !i.isFull).length;
     const full3 = computedList.filter((i) => i.isFull).length;
     const expiring = computedList.filter(
       (i) => i.expiryInfo?.tone === 'soon' || i.expiryInfo?.tone === 'expired'
     ).length;
-    return { total: computedList.length, under3, full3, expiring };
+    return { total: computedList.length, unchecked, under3, full3, expiring };
   }, [computedList]);
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return computedList.filter((item) => {
+      if (filter === 'unchecked' && item.record.lastCheckedAt) return false;
       if (filter === 'under3' && item.isFull) return false;
       if (filter === 'full3' && !item.isFull) return false;
       if (
@@ -186,6 +203,42 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
       );
     });
   }, [computedList, filter, searchQuery]);
+
+  /**
+   * Bắt đầu chế độ kiểm tra nối tiếp trên Garena Recovery.
+   * QUY TẮC: Chỉ lấy từ danh sách Kho SIM hiện có (`filteredList` thuộc `phones`),
+   * ưu tiên các SIM chưa kiểm tra trước, tuyệt đối không nhảy sang Kho Acc.
+   */
+  const startSequentialSimCheck = () => {
+    if (filteredList.length === 0) {
+      onToast('Không có SIM nào trong danh sách hiện tại để kiểm tra');
+      return;
+    }
+    const ordered = [...filteredList].sort((a, b) => {
+      const aChecked = a.record.lastCheckedAt || 0;
+      const bChecked = b.record.lastCheckedAt || 0;
+      return aChecked - bChecked;
+    });
+    const queueItems: SimCheckQueueItem[] = ordered.map((item) => ({
+      id: item.record.id,
+      phone: item.record.phone,
+      currentCount: item.accCount,
+    }));
+    setGarenaTarget(null);
+    setGarenaQueue(queueItems);
+    setGarenaQueueIndex(0);
+  };
+
+  const advanceSimQueue = (completedToast?: string) => {
+    if (garenaQueueIndex + 1 < garenaQueue.length) {
+      setGarenaQueueIndex((idx) => idx + 1);
+    } else {
+      const total = garenaQueue.length;
+      setGarenaQueue([]);
+      setGarenaQueueIndex(0);
+      onToast(completedToast || `Đã hoàn tất kiểm tra nối tiếp ${total} SIM trong kho!`);
+    }
+  };
 
   const openAddModal = () => {
     setEditingPhone(null);
@@ -373,6 +426,34 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
         </Pressable>
       </View>
 
+      {/* Nút Kiểm tra nối tiếp toàn bộ Kho SIM trên Garena Recovery */}
+      {filteredList.length > 0 && (
+        <Pressable
+          onPress={startSequentialSimCheck}
+          style={({ pressed }) => [
+            {
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              backgroundColor: 'rgba(56, 189, 248, 0.14)',
+              borderWidth: 1,
+              borderColor: 'rgba(56, 189, 248, 0.45)',
+              marginHorizontal: 14,
+              marginBottom: 9,
+              paddingVertical: 10,
+              borderRadius: 11,
+            },
+            pressed && { opacity: 0.85 },
+          ]}
+        >
+          <Ionicons name="flash" size={16} color="#38BDF8" />
+          <Text style={{ color: '#BAE6FD', fontSize: 12, fontWeight: '800' }}>
+            Check nối tiếp Kho SIM ({filteredList.length} số • Tự điền & tự đọc kết quả)
+          </Text>
+        </Pressable>
+      )}
+
       {/* Tìm kiếm */}
       <View style={styles.searchWrap}>
         <Ionicons name="search-outline" size={17} color="#64748B" />
@@ -404,6 +485,12 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
             active={filter === 'all'}
             color="#38BDF8"
             onPress={() => setFilter('all')}
+          />
+          <PhoneFilterChip
+            label={`Chưa check (${stats.unchecked})`}
+            active={filter === 'unchecked'}
+            color="#A855F7"
+            onPress={() => setFilter('unchecked')}
           />
           <PhoneFilterChip
             label={`Dưới 3 acc (${stats.under3})`}
@@ -851,17 +938,30 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
           </View>
         </View>
       </Modal>
-      {/* TRÌNH WEBVIEW MỞ GARENA RECOVERY ĐỂ NGƯỜI DÙNG TỰ XÁC MINH & NHẬP NGƯỢC */}
+      {/* TRÌNH WEBVIEW MỞ GARENA RECOVERY (KIỂM TRA LẺ HOẶC NỐI TIẾP TRONG KHO SIM) */}
       <GarenaRecoveryModal
-        visible={garenaTarget !== null}
+        visible={garenaTarget !== null || garenaQueue.length > 0}
         phone={garenaTarget?.record.phone || ''}
         currentCount={garenaTarget?.accCount ?? 0}
-        onSelectCount={async (cnt) => {
-          if (garenaTarget) {
-            await handleSetCountExact(garenaTarget, cnt);
+        queue={garenaQueue.length > 0 ? garenaQueue : undefined}
+        queueIndex={garenaQueueIndex}
+        onSelectCount={async (cnt, phoneId) => {
+          if (garenaQueue.length > 0 && phoneId) {
+            const targetItem = computedList.find((c) => c.record.id === phoneId);
+            if (targetItem) {
+              await handleSetCountExact(targetItem, cnt, true);
+            }
+            advanceSimQueue();
+          } else if (garenaTarget) {
+            await handleSetCountExact(garenaTarget, cnt, true);
           }
         }}
-        onClose={() => setGarenaTarget(null)}
+        onSkipQueueItem={() => advanceSimQueue('Đã đi hết danh sách SIM trong hàng đợi')}
+        onClose={() => {
+          setGarenaTarget(null);
+          setGarenaQueue([]);
+          setGarenaQueueIndex(0);
+        }}
         onToast={onToast}
       />
     </View>

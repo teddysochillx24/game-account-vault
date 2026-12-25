@@ -1,11 +1,11 @@
 import * as Linking from 'expo-linking';
 import * as Updates from 'expo-updates';
 import { Platform } from 'react-native';
-import { AppVersionManifest, GameAccount } from '../types/account';
+import { AppVersionManifest, GameAccount, PhoneNumberRecord } from '../types/account';
 import { performSilentAutoBackup } from './vaultStorage';
 
-export const CURRENT_APP_VERSION = '1.5.3';
-export const CURRENT_BUILD_NUMBER = 13;
+export const CURRENT_APP_VERSION = '1.6.0';
+export const CURRENT_BUILD_NUMBER = 14;
 
 // Manifest kiểm tra phiên bản trực tuyến chính thức của Kho Acc Game
 const VERSION_MANIFEST_URL =
@@ -76,9 +76,12 @@ export async function checkAppUpdates(): Promise<UpdateCheckResult> {
 /**
  * Thực thi Cập nhật nền (OTA) sau khi BẮT BUỘC tự động sao lưu ngầm bảo vệ dữ liệu người dùng.
  */
-export async function runBackgroundOtaUpdate(accounts: GameAccount[]): Promise<void> {
+export async function runBackgroundOtaUpdate(
+  accounts: GameAccount[],
+  phones?: PhoneNumberRecord[]
+): Promise<void> {
   // Tự động sao lưu không cần hỏi trước khi áp dụng bản cập nhật
-  await performSilentAutoBackup(accounts, 'pre_update');
+  await performSilentAutoBackup(accounts, 'pre_update', phones);
 
   if (Platform.OS === 'web') {
     globalThis.location.reload();
@@ -105,9 +108,10 @@ export async function runBackgroundOtaUpdate(accounts: GameAccount[]): Promise<v
  */
 export async function triggerFullIpaRedownload(
   accounts: GameAccount[],
-  downloadUrl: string
+  downloadUrl: string,
+  phones?: PhoneNumberRecord[]
 ): Promise<{ localSaved: boolean; cloudSynced: boolean }> {
-  const backupResult = await performSilentAutoBackup(accounts, 'pre_update');
+  const backupResult = await performSilentAutoBackup(accounts, 'pre_update', phones);
   await Linking.openURL(downloadUrl);
   return {
     localSaved: backupResult.localSaved,

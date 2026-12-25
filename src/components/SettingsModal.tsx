@@ -4,12 +4,12 @@ import {
   setAlternateAppIcon,
   supportsAlternateIcons,
 } from 'expo-alternate-app-icons';
+import * as Clipboard from 'expo-clipboard';
 import * as LocalAuthentication from 'expo-local-authentication';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  ImageSourcePropType,
   Modal,
   Platform,
   Pressable,
@@ -22,81 +22,39 @@ import {
 } from 'react-native';
 import { hashPin } from '../services/cryptoService';
 import {
-  pullVaultFromGoogleCloud,
-  signOutGoogle,
-  syncVaultToGoogleCloud,
-} from '../services/supabaseService';
-import { CURRENT_APP_VERSION } from '../services/updateService';
-import {
   exportVaultToExcel,
   fetchAndParseExcelFromGoogleLink,
   pickAndParseExcelFile,
 } from '../services/excelService';
 import {
+  getStoredSyncKey,
+  pullVaultFromCloud,
+  signOutCloud,
+  syncVaultToCloud,
+} from '../services/supabaseService';
+import { CURRENT_APP_VERSION } from '../services/updateService';
+import {
   loadAutoSnapshotList,
-  parseBackupAccounts,
+  parseBackupBundle,
   pickBackupFileContent,
   restoreFromAutoSnapshot,
 } from '../services/vaultStorage';
 import {
   AppIconKey,
   AutoSnapshotMeta,
+  CloudUserProfile,
   GameAccount,
-  GoogleUserProfile,
   PhoneNumberRecord,
   VaultSettings,
 } from '../types/account';
-
-const APP_ICON_OPTIONS: {
-  key: AppIconKey;
-  label: string;
-  subtitle: string;
-  source: ImageSourcePropType;
-}[] = [
-  {
-    key: 'Default',
-    label: 'Mặc định',
-    subtitle: 'Khiên Xanh',
-    source: require('../../assets/icons/icon-default.png'),
-  },
-  {
-    key: 'LienQuan',
-    label: 'Liên Quân',
-    subtitle: 'Chiến Trường',
-    source: require('../../assets/icons/icon-lienquan.png'),
-  },
-  {
-    key: 'FreeFire',
-    label: 'Free Fire',
-    subtitle: 'Lửa Chiến',
-    source: require('../../assets/icons/icon-freefire.png'),
-  },
-  {
-    key: 'GoldVip',
-    label: 'Gold VIP',
-    subtitle: 'Hoàng Gia',
-    source: require('../../assets/icons/icon-goldvip.png'),
-  },
-  {
-    key: 'Minimal',
-    label: 'Tối giản',
-    subtitle: 'Đen Xám',
-    source: require('../../assets/icons/icon-minimal.png'),
-  },
-  {
-    key: 'Stealth',
-    label: 'Ngụy trang',
-    subtitle: 'Máy Tính',
-    source: require('../../assets/icons/icon-stealth.png'),
-  },
-];
+import { APP_ICON_OPTIONS, normalizeNativeIconKey } from '../utils/appIcons';
 
 interface SettingsModalProps {
   visible: boolean;
   accounts: GameAccount[];
   phones: PhoneNumberRecord[];
   settings: VaultSettings;
-  googleUser: GoogleUserProfile | null;
+  googleUser: CloudUserProfile | null;
   onClose: () => void;
   onUpdateSettings: (next: VaultSettings) => Promise<void>;
   onImportAccounts: (imported: GameAccount[], mode: 'merge' | 'replace') => Promise<void>;
@@ -119,7 +77,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   googleUser,
   onClose,
   onUpdateSettings,
-  onImportAccounts,
   onImportExcelBundle,
   onOpenGoogleLogin,
   onSignedOutGoogle,
@@ -148,42 +105,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
 
   const [activeIcon, setActiveIcon] = useState<AppIconKey>(settings.preferredIcon || 'Default');
+  const [changingIcon, setChangingIcon] = useState(false);
   const [autoSnapshots, setAutoSnapshots] = useState<AutoSnapshotMeta[]>([]);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  // Chỉ nạp trạng thái khi MỞ modal (không chạy lại khi preferredIcon đổi để tránh bị reset về Default)
   useEffect(() => {
     if (!visible) return;
     setStatusMessage('');
     setGoogleExcelUrl(settings.googleExcelSyncUrl || '');
     setPendingExcelImport(null);
+
+    const savedIcon: AppIconKey = settings.preferredIcon || 'Default';
+    setActiveIcon(savedIcon);
+
     (async () => {
       const snaps = await loadAutoSnapshotList();
       setAutoSnapshots(snaps);
 
       if (Platform.OS !== 'web') {
         try {
-          const currentNativeIcon = getAppIconName();
-          if (currentNativeIcon) {
-            setActiveIcon(currentNativeIcon as AppIconKey);
-          } else {
-            setActiveIcon('Default');
+          const nativeName = getAppIconName();
+          const normalized = normalizeNativeIconKey(nativeName);
+          // Chỉ ghi đè nếu native trả về tên icon hợp lệ (tránh trường hợp iOS/ESign trả null làm reset về Default)
+          if (normalized) {
+            setActiveIcon(normalized);
           }
         } catch {
-          setActiveIcon(settings.preferredIcon || 'Default');
+          // Giữ nguyên savedIcon đã lưu
         }
       }
     })();
-  }, [visible, settings.preferredIcon]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
 
   const handleSelectAppIcon = async (iconKey: AppIconKey) => {
+    if (changingIcon) return;
+    if (iconKey === activeIcon) {
+      onToast(`Đang sử dụng biểu tượng "${iconKey}"`);
+      return;
+    }
+
     if (Platform.OS === 'web') {
       setStatusMessage('Đổi Icon màn hình chính chỉ hoạt động trực tiếp trên iPhone.');
       setActiveIcon(iconKey);
+      await onUpdateSettings({ ...settings, preferredIcon: iconKey });
       return;
     }
 
     try {
+      setChangingIcon(true);
       setStatusMessage('');
       if (!supportsAlternateIcons) {
         setStatusMessage('Thiết bị hoặc chứng chỉ ký hiện tại không bật quyền Alternate Icons.');
@@ -200,6 +172,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ? `Không thể đổi Icon: ${err.message}`
           : 'Không thể đổi Icon (hãy kiểm tra tùy chọn giữ Alternate Icons khi ký ESign/Feather)'
       );
+    } finally {
+      setChangingIcon(false);
     }
   };
 
@@ -260,11 +234,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       setCloudBusy(true);
       setStatusMessage('');
-      const ok = await syncVaultToGoogleCloud(accounts);
+      const ok = await syncVaultToCloud(accounts, CURRENT_APP_VERSION, phones);
       if (ok) {
-        onToast('Đã sao lưu mã hóa AES-256 lên Google Cloud');
+        onToast(
+          `Đã đồng bộ AES-256 lên Cloud (${accounts.length} acc, ${phones.length} SIM)`
+        );
       } else {
-        setStatusMessage('Chưa thể đồng bộ lên bảng user_vaults trên Supabase.');
+        setStatusMessage('Chưa thể đồng bộ lên Supabase. Hãy kiểm tra lại bảng SQL hoặc kết nối.');
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Lỗi đồng bộ Cloud');
@@ -277,13 +253,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       setCloudBusy(true);
       setStatusMessage('');
-      const res = await pullVaultFromGoogleCloud();
-      if (!res || res.accounts.length === 0) {
-        setStatusMessage('Chưa có bản sao lưu nào trên tài khoản Google này.');
+      const res = await pullVaultFromCloud();
+      if (!res || (res.accounts.length === 0 && res.phones.length === 0)) {
+        setStatusMessage('Chưa có bản sao lưu nào trên Cloud cho phiên này.');
         return;
       }
-      await onImportAccounts(res.accounts, 'merge');
-      onToast(`Đã khôi phục & gộp ${res.accounts.length} tài khoản từ Google Cloud`);
+      await onImportExcelBundle(res.accounts, res.phones, 'merge');
+      onToast(
+        `Đã khôi phục & gộp ${res.accounts.length} acc & ${res.phones.length} SIM từ Cloud`
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Lỗi tải từ Cloud');
     } finally {
@@ -391,14 +369,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       setRestoring(true);
       setStatusMessage('');
-      const imported = await parseBackupAccounts(
+      const bundle = await parseBackupBundle(
         pendingRestore.content,
         restorePassword.trim()
       );
-      await onImportAccounts(imported, mode);
+      await onImportExcelBundle(bundle.accounts, bundle.phones, mode);
       setPendingRestore(null);
       setRestorePassword('');
-      onToast(`Đã khôi phục ${imported.length} tài khoản thành công`);
+      onToast(
+        `Đã khôi phục ${bundle.accounts.length} acc${bundle.phones.length > 0 ? ` & ${bundle.phones.length} SIM` : ''} thành công`
+      );
       onClose();
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Khôi phục thất bại');
@@ -434,34 +414,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </View>
           )}
 
-          {/* 1. TÀI KHOẢN GOOGLE & ĐỒNG BỘ CLOUD (GIAI ĐOẠN THỬ NGHIỆM - FREE) */}
-          <Text style={styles.sectionTitle}>TÀI KHOẢN GOOGLE (BẢN THỬ NGHIỆM MIỄN PHÍ)</Text>
+          {/* 1. ĐỒNG BỘ ĐA THIẾT BỊ (KHÔNG CẦN GOOGLE) */}
+          <Text style={styles.sectionTitle}>ĐỒNG BỘ 2 THIẾT BỊ (KHÔNG CẦN GOOGLE)</Text>
           <View style={styles.card}>
             {googleUser ? (
               <View>
                 <View style={styles.googleProfileRow}>
                   <View style={styles.googleAvatar}>
-                    <Ionicons name="logo-google" size={20} color="#38BDF8" />
+                    <Ionicons
+                      name={googleUser.provider === 'sync_key' ? 'key-outline' : 'mail-outline'}
+                      size={20}
+                      color="#38BDF8"
+                    />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.googleEmail} numberOfLines={1}>
-                      {googleUser.email}
+                      {googleUser.label}
                     </Text>
                     <Text style={styles.googleStatusText}>
-                      ✓ Đang bật tự động sao lưu ngầm lên Cloud
+                      ✓ Tự động đồng bộ Acc & SIM mã hóa AES-256
                     </Text>
                   </View>
                   <Pressable
                     onPress={async () => {
-                      await signOutGoogle();
+                      await signOutCloud();
                       onSignedOutGoogle();
-                      onToast('Đã đăng xuất tài khoản Google');
+                      onToast('Đã ngắt kết nối đồng bộ Cloud');
                     }}
                     style={styles.outlineDangerBtn}
                   >
-                    <Text style={styles.outlineDangerText}>Đăng xuất</Text>
+                    <Text style={styles.outlineDangerText}>Ngắt</Text>
                   </Pressable>
                 </View>
+
+                {googleUser.provider === 'sync_key' && (
+                  <Pressable
+                    onPress={async () => {
+                      const rawKey = await getStoredSyncKey();
+                      if (rawKey) {
+                        await Clipboard.setStringAsync(rawKey);
+                        onToast('Đã copy Mã Đồng Bộ để dán sang máy thứ 2');
+                      }
+                    }}
+                    style={[styles.secondaryBtn, { marginBottom: 10 }]}
+                  >
+                    <Ionicons name="copy-outline" size={15} color="#38BDF8" />
+                    <Text style={[styles.secondaryBtnText, { color: '#38BDF8' }]}>
+                      Copy Mã Đồng Bộ sang máy thứ 2
+                    </Text>
+                  </Pressable>
+                )}
 
                 <View style={styles.cloudBtnsRow}>
                   <Pressable
@@ -470,7 +472,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={[styles.primaryBtn, { flex: 1 }]}
                   >
                     <Ionicons name="cloud-upload-outline" size={16} color="#0B1120" />
-                    <Text style={styles.primaryBtnText}>Sao lưu ngay</Text>
+                    <Text style={styles.primaryBtnText}>Đẩy lên Cloud</Text>
                   </Pressable>
 
                   <Pressable
@@ -486,8 +488,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ) : (
               <View>
                 <Text style={styles.helperText}>
-                  Đăng nhập Google để tự động sao lưu ngầm bản mã hóa AES-256 lên Cloud riêng (hoàn
-                  toàn miễn phí trong giai đoạn thử nghiệm).
+                  Đồng bộ 2 máy tự động bằng Mã Đồng Bộ (Sync Key) hoặc Email & Mật khẩu mà không
+                  cần đăng nhập Google. Toàn bộ dữ liệu được mã hóa đầu cuối AES-256.
                 </Text>
                 <Pressable
                   onPress={() => {
@@ -496,8 +498,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                   style={[styles.primaryBtn, { marginTop: 12 }]}
                 >
-                  <Ionicons name="logo-google" size={17} color="#0B1120" />
-                  <Text style={styles.primaryBtnText}>Đăng nhập với Google</Text>
+                  <Ionicons name="sync-circle-outline" size={18} color="#0B1120" />
+                  <Text style={styles.primaryBtnText}>Bật đồng bộ 2 thiết bị</Text>
                 </Pressable>
               </View>
             )}
@@ -692,8 +694,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <Text style={styles.sectionTitle}>XUẤT / NHẬP EXCEL (.XLSX) & LINK GOOGLE</Text>
           <View style={styles.card}>
             <Text style={[styles.helperText, { marginBottom: 12 }]}>
-              Xuất file Excel gồm đủ 3 sheet (<Text style={{ color: '#F59E0B', fontWeight: '700' }}>LienQuan</Text>,{' '}
-              <Text style={{ color: '#F97316', fontWeight: '700' }}>FreeFire</Text>,{' '}
+              Xuất file Excel gồm đủ 2 sheet (<Text style={{ color: '#F59E0B', fontWeight: '700' }}>LienQuan</Text>,{' '}
               <Text style={{ color: '#10B981', fontWeight: '700' }}>SoDienThoai</Text>) để lưu lâu dài trên Google Drive / Google Sheets.
             </Text>
 

@@ -15,14 +15,20 @@ import {
   triggerFullIpaRedownload,
 } from '../services/updateService';
 import { exportEncryptedBackup, performSilentAutoBackup } from '../services/vaultStorage';
-import { AppVersionManifest, GameAccount, GoogleUserProfile } from '../types/account';
+import {
+  AppVersionManifest,
+  CloudUserProfile,
+  GameAccount,
+  PhoneNumberRecord,
+} from '../types/account';
 
 interface UpdateModalProps {
   visible: boolean;
   manifest: AppVersionManifest | null;
   hasOtaUpdate: boolean;
   accounts: GameAccount[];
-  googleUser: GoogleUserProfile | null;
+  phones: PhoneNumberRecord[];
+  googleUser: CloudUserProfile | null;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -32,6 +38,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   manifest,
   hasOtaUpdate,
   accounts,
+  phones,
   googleUser,
   onClose,
   onToast,
@@ -47,18 +54,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setErrorText('');
     (async () => {
       setBusyAction('backup');
-      const res = await performSilentAutoBackup(accounts, 'pre_update');
+      const res = await performSilentAutoBackup(accounts, 'pre_update', phones);
       setAutoBackedUp(res.localSaved);
       setCloudBackedUp(res.cloudSynced);
       setBusyAction(null);
     })();
-  }, [visible, accounts]);
+  }, [visible, accounts, phones]);
 
   const handleBackgroundOta = async () => {
     try {
       setBusyAction('ota');
       setErrorText('');
-      await runBackgroundOtaUpdate(accounts);
+      await runBackgroundOtaUpdate(accounts, phones);
     } catch (err) {
       setErrorText(
         err instanceof Error
@@ -77,7 +84,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       const url =
         manifest?.downloadUrl ||
         'https://github.com/teddysochillx24/game-account-vault/releases/latest';
-      await triggerFullIpaRedownload(accounts, url);
+      await triggerFullIpaRedownload(accounts, url, phones);
       onToast('Đã tự động sao lưu bảo vệ dữ liệu & mở trang tải bản mới');
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'Không thể mở trang tải bản mới');
@@ -88,8 +95,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const handleQuickExportExternal = async () => {
     try {
-      await exportEncryptedBackup(accounts);
-      onToast('Đã lưu thêm bản sao lưu ra Tệp / iCloud');
+      await exportEncryptedBackup(accounts, undefined, phones);
+      onToast('Đã lưu thêm bản sao lưu (Acc + SIM) ra Tệp / iCloud');
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : 'Không thể xuất tệp');
     }
@@ -143,18 +150,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
             <Text style={styles.protectionDesc}>
               {autoBackedUp
-                ? `✓ Hệ thống đã TỰ ĐỘNG sao lưu ngầm toàn bộ ${accounts.length} tài khoản trên máy${
+                ? `✓ Hệ thống đã TỰ ĐỘNG sao lưu ngầm toàn bộ ${accounts.length} tài khoản & ${phones.length} SIM trên máy${
                     cloudBackedUp
-                      ? ` và đồng bộ lên Google Cloud (${googleUser?.email})`
+                      ? ` và đồng bộ lên Cloud (${googleUser?.label})`
                       : ''
                   } để phòng trường hợp bạn quên sao lưu.`
-                : 'Đang tự động sao lưu ngầm toàn bộ tài khoản của bạn...'}
+                : 'Đang tự động sao lưu ngầm toàn bộ tài khoản & SIM của bạn...'}
             </Text>
 
-            {!googleUser && accounts.length > 0 && (
+            {!googleUser && (accounts.length > 0 || phones.length > 0) && (
               <View style={styles.offlineReminderBox}>
                 <Text style={styles.offlineReminderText}>
-                  Lưu ý: Bạn đang dùng chế độ Offline (chưa đăng nhập Google). Nếu bạn định{' '}
+                  Lưu ý: Bạn đang dùng chế độ Offline (chưa bật Đồng bộ Cloud). Nếu bạn định{' '}
                   <Text style={{ fontWeight: '800', color: '#FBBF24' }}>
                     xóa ứng dụng cũ
                   </Text>{' '}

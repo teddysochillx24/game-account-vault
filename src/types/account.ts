@@ -1,4 +1,4 @@
-export type GameType = 'lienquan' | 'freefire';
+export type GameType = 'lienquan';
 
 export const GAME_LABELS: Record<GameType, { name: string; short: string; accent: string; bgTint: string }> = {
   lienquan: {
@@ -7,17 +7,11 @@ export const GAME_LABELS: Record<GameType, { name: string; short: string; accent
     accent: '#F59E0B',
     bgTint: 'rgba(245, 158, 11, 0.14)',
   },
-  freefire: {
-    name: 'Free Fire',
-    short: 'Free Fire',
-    accent: '#F97316',
-    bgTint: 'rgba(249, 115, 22, 0.14)',
-  },
 };
 
 export type SortOrder = 'stt_asc' | 'stt_desc' | 'change_date_asc' | 'newest';
 
-export type AppIconKey = 'Default' | 'LienQuan' | 'FreeFire' | 'GoldVip' | 'Minimal' | 'Stealth';
+export type AppIconKey = 'Default' | 'LienQuan' | 'GoldVip' | 'Minimal' | 'Stealth';
 
 export type SkinTier = 'sss' | 'ss' | 'anime_vip' | 'other';
 
@@ -36,7 +30,7 @@ export interface GameSkinItem {
 
 export interface GameAccount {
   id: string;
-  /** Phân luồng cố định 2 tựa game: Liên Quân Mobile hoặc Free Fire */
+  /** Kho chuyên biệt cho Liên Quân Mobile */
   game: GameType;
   /** Số thứ tự / Mã Acc do người dùng nhập để định danh chính xác, không tìm nhầm */
   stt: number;
@@ -80,6 +74,8 @@ export interface PhoneNumberRecord {
   importedAccCount?: number;
   /** Đánh dấu số lượng do người dùng chỉnh tay/kiểm tra Garena (không bị ghi đè tăng ngược bởi acc cũ) */
   isManualCount?: boolean;
+  /** Thời điểm kiểm tra Garena Recovery gần nhất (epoch ms) */
+  lastCheckedAt?: number;
   /** Ngày hết hạn SIM (DD/MM/YYYY hoặc DD/MM) */
   simExpiryDate: string;
   /** Nhà mạng (Viettel, VinaPhone, MobiFone, Vietnamobile...) */
@@ -104,7 +100,7 @@ export interface VaultSettings {
   pinHash?: string;
   pinSalt?: string;
   autoLockOnBackground: boolean;
-  /** Cho phép người dùng bỏ qua màn hình đăng nhập Google lần đầu để vào thẳng Offline */
+  /** Cho phép người dùng bỏ qua màn hình đồng bộ lần đầu để vào thẳng Offline */
   hasSeenAuthOnboarding: boolean;
   preferredIcon: AppIconKey;
   lastAutoBackupAt?: number;
@@ -128,6 +124,7 @@ export interface AutoSnapshotMeta {
   fileName: string;
   createdAt: number;
   accountCount: number;
+  phoneCount?: number;
   reason: 'auto_change' | 'pre_update' | 'background';
 }
 
@@ -149,12 +146,20 @@ export interface EncryptedEnvelope {
   exportedAt?: string;
 }
 
-export interface GoogleUserProfile {
+export type CloudAuthProvider = 'sync_key' | 'email' | 'google';
+
+export interface CloudUserProfile {
   id: string;
-  email: string;
+  provider: CloudAuthProvider;
+  label: string;
+  email?: string;
   name?: string;
   avatarUrl?: string;
+  syncKeyPreview?: string;
 }
+
+/** Alias tương thích ngược */
+export type GoogleUserProfile = CloudUserProfile;
 
 export interface AppVersionManifest {
   latestVersion: string;
