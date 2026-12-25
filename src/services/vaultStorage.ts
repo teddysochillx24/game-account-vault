@@ -166,6 +166,10 @@ export function normalizePhoneRecords(
         typeof item.lastCheckedAt === 'number' && Number.isFinite(item.lastCheckedAt)
           ? item.lastCheckedAt
           : undefined,
+      lastTopUpAt:
+        typeof item.lastTopUpAt === 'number' && Number.isFinite(item.lastTopUpAt)
+          ? item.lastTopUpAt
+          : undefined,
       simExpiryDate: (item.simExpiryDate || '').trim(),
       carrier,
       note: (item.note || '').trim() || undefined,

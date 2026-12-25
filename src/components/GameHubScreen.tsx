@@ -11,7 +11,11 @@ import {
   PhoneNumberRecord,
 } from '../types/account';
 import { getAppIconOption } from '../utils/appIcons';
-import { normalizePhoneDigits, resolvePhoneAccCount } from '../utils/phoneParser';
+import {
+  getSimExpiryStatus,
+  normalizePhoneDigits,
+  resolvePhoneAccCount,
+} from '../utils/phoneParser';
 
 interface GameHubScreenProps {
   accounts: GameAccount[];
@@ -25,6 +29,7 @@ interface GameHubScreenProps {
   onQuickAddGame: (game: GameType) => void;
   onOpenSkinChecker: () => void;
   onOpenPhoneManager: () => void;
+  onOpenExpiringPhones?: () => void;
   onOpenSettings: () => void;
   onOpenGoogle: () => void;
   onOpenUpdate: () => void;
@@ -43,6 +48,7 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
   onQuickAddGame,
   onOpenSkinChecker,
   onOpenPhoneManager,
+  onOpenExpiringPhones,
   onOpenSettings,
   onOpenGoogle,
   onOpenUpdate,
@@ -54,12 +60,17 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
 
   let phonesUnder3 = 0;
   let phonesFull3 = 0;
+  let urgentExpirySims = 0;
+  const nowMs = Date.now();
   for (const p of phones) {
     const norm = normalizePhoneDigits(p.phone);
     const linked = accounts.filter((a) => normalizePhoneDigits(a.phone) === norm).length;
     const count = resolvePhoneAccCount(p, linked);
     if (count >= 3) phonesFull3++;
     else phonesUnder3++;
+    if (getSimExpiryStatus(p.simExpiryDate, nowMs)?.isUrgent3Days) {
+      urgentExpirySims++;
+    }
   }
 
   return (
@@ -85,6 +96,49 @@ export const GameHubScreen: React.FC<GameHubScreenProps> = ({
           </Pressable>
         </View>
       </View>
+
+      {/* Banner cảnh báo khẩn: SIM còn <= 3 ngày hoặc đã quá hạn */}
+      {urgentExpirySims > 0 && (
+        <Pressable
+          onPress={onOpenExpiringPhones || onOpenPhoneManager}
+          style={({ pressed }) => [
+            {
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 11,
+              backgroundColor: 'rgba(239, 68, 68, 0.14)',
+              borderWidth: 1,
+              borderColor: '#EF4444',
+              borderRadius: 15,
+              padding: 13,
+              marginBottom: 12,
+            },
+            pressed && { opacity: 0.85 },
+          ]}
+        >
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 10,
+              backgroundColor: '#EF4444',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons name="notifications" size={18} color="#FFFFFF" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: '#FEE2E2', fontSize: 14, fontWeight: '800' }}>
+              {urgentExpirySims} SIM đang ở 3 ngày cuối / hết hạn!
+            </Text>
+            <Text style={{ color: '#FCA5A5', fontSize: 12, marginTop: 1 }}>
+              Bấm để xem ngay & đánh dấu Đã nạp tiền (+30 ngày)
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#F87171" />
+        </Pressable>
+      )}
 
       {/* Banner thông báo có bản cập nhật mới */}
       {hasUpdate && (

@@ -76,6 +76,8 @@ export interface PhoneNumberRecord {
   isManualCount?: boolean;
   /** Thời điểm kiểm tra Garena Recovery gần nhất (epoch ms) */
   lastCheckedAt?: number;
+  /** Thời điểm nạp tiền gia hạn SIM (+30 ngày) gần nhất (epoch ms) */
+  lastTopUpAt?: number;
   /** Ngày hết hạn SIM (DD/MM/YYYY hoặc DD/MM) */
   simExpiryDate: string;
   /** Nhà mạng (Viettel, VinaPhone, MobiFone, Vietnamobile...) */

@@ -27,6 +27,7 @@ import {
   VaultSettings,
 } from '../types/account';
 import {
+  addDaysToSimExpiryDate,
   detectVietnameseCarrier,
   getSimExpiryStatus,
   normalizePhoneDigits,
@@ -34,7 +35,7 @@ import {
 } from '../utils/phoneParser';
 import { GarenaRecoveryModal, SimCheckQueueItem } from './GarenaRecoveryModal';
 
-type PhoneFilter = 'all' | 'unchecked' | 'under3' | 'full3' | 'expiring';
+export type PhoneFilter = 'all' | 'unchecked' | 'under3' | 'full3' | 'expiring';
 
 const MAX_ACC_PER_PHONE = 3;
 
@@ -43,6 +44,7 @@ interface PhoneManagerScreenProps {
   accounts: GameAccount[];
   settings: VaultSettings;
   nowMs: number;
+  initialFilter?: PhoneFilter;
   onSavePhone: (draft: PhoneNumberDraft, existingId?: string) => Promise<void>;
   onDeletePhone: (id: string) => Promise<void>;
   onImportExcelBundle: (
@@ -82,11 +84,19 @@ export function computePhoneAccStatus(
   };
 }
 
+function formatShortDayMonth(ts: number): string {
+  const d = new Date(ts);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+}
+
 export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   phones,
   accounts,
   settings,
   nowMs,
+  initialFilter = 'all',
   onSavePhone,
   onDeletePhone,
   onImportExcelBundle,
@@ -95,7 +105,7 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
   onToast,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [filter, setFilter] = useState<PhoneFilter>('all');
+  const [filter, setFilter] = useState<PhoneFilter>(initialFilter);
 
   // Popup kiểm tra số lượng acc đang lưu (tối đa 3 acc: < 3 xanh lá, = 3 đỏ)
   const [checkedStatus, setCheckedStatus] = useState<ComputedPhoneStatus | null>(null);
@@ -135,6 +145,7 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
       importedAccCount: nextCount,
       isManualCount: true,
       lastCheckedAt: checkedTs,
+      lastTopUpAt: item.record.lastTopUpAt,
       simExpiryDate: item.record.simExpiryDate,
       carrier: item.record.carrier,
       note: item.record.note,
@@ -156,6 +167,34 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     onToast(`Đã cập nhật ${item.record.phone}: ${nextCount}/3 acc`);
   };
 
+  /**
+   * Đánh dấu SIM đã nạp tiền -> tự động cộng +30 ngày vào ngày hết hạn và lưu mốc đã nạp.
+   */
+  const handleTopUpSim = async (item: ComputedPhoneStatus) => {
+    const nextExpiry = addDaysToSimExpiryDate(item.record.simExpiryDate, 30, nowMs);
+    const topUpTs = Date.now();
+    const updatedDraft: PhoneNumberDraft = {
+      phone: item.record.phone,
+      importedAccCount: item.record.importedAccCount,
+      isManualCount: item.record.isManualCount,
+      lastCheckedAt: item.record.lastCheckedAt,
+      lastTopUpAt: topUpTs,
+      simExpiryDate: nextExpiry,
+      carrier: item.record.carrier,
+      note: item.record.note,
+    };
+    await onSavePhone(updatedDraft, item.record.id);
+    if (checkedStatus && checkedStatus.record.id === item.record.id) {
+      const nextRec: PhoneNumberRecord = {
+        ...item.record,
+        simExpiryDate: nextExpiry,
+        lastTopUpAt: topUpTs,
+      };
+      setCheckedStatus(computePhoneAccStatus(nextRec, accounts, nowMs));
+    }
+    onToast(`Đã nạp tiền ${item.record.phone} • Hạn mới: ${nextExpiry} (+30 ngày)`);
+  };
+
   const handleQuickAdjustCount = async (item: ComputedPhoneStatus, delta: number) => {
     await handleSetCountExact(item, item.accCount + delta, false);
   };
@@ -175,10 +214,14 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
     const unchecked = computedList.filter((i) => !i.record.lastCheckedAt).length;
     const under3 = computedList.filter((i) => !i.isFull).length;
     const full3 = computedList.filter((i) => i.isFull).length;
+    const urgent3Days = computedList.filter((i) => i.expiryInfo?.isUrgent3Days).length;
     const expiring = computedList.filter(
-      (i) => i.expiryInfo?.tone === 'soon' || i.expiryInfo?.tone === 'expired'
+      (i) =>
+        i.expiryInfo?.tone === 'soon' ||
+        i.expiryInfo?.tone === 'urgent' ||
+        i.expiryInfo?.tone === 'expired'
     ).length;
-    return { total: computedList.length, unchecked, under3, full3, expiring };
+    return { total: computedList.length, unchecked, under3, full3, urgent3Days, expiring };
   }, [computedList]);
 
   const filteredList = useMemo(() => {
@@ -190,6 +233,7 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
       if (
         filter === 'expiring' &&
         item.expiryInfo?.tone !== 'soon' &&
+        item.expiryInfo?.tone !== 'urgent' &&
         item.expiryInfo?.tone !== 'expired'
       ) {
         return false;
@@ -426,6 +470,31 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
         </Pressable>
       </View>
 
+      {/* Cảnh báo khẩn khi có SIM đang ở 3 ngày cuối cùng / quá hạn */}
+      {stats.urgent3Days > 0 && (
+        <Pressable
+          onPress={() => setFilter('expiring')}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            backgroundColor: 'rgba(239, 68, 68, 0.14)',
+            borderWidth: 1,
+            borderColor: 'rgba(239, 68, 68, 0.48)',
+            marginHorizontal: 14,
+            marginBottom: 9,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            borderRadius: 11,
+          }}
+        >
+          <Ionicons name="notifications-outline" size={17} color="#F87171" />
+          <Text style={{ flex: 1, color: '#FECACA', fontSize: 12, fontWeight: '800' }}>
+            Cảnh báo 3 ngày cuối: {stats.urgent3Days} SIM sắp/đã hết hạn! Bấm &quot;Đã nạp +30d&quot; sau khi nạp tiền.
+          </Text>
+        </Pressable>
+      )}
+
       {/* Nút Kiểm tra nối tiếp toàn bộ Kho SIM trên Garena Recovery */}
       {filteredList.length > 0 && (
         <Pressable
@@ -521,6 +590,10 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
         renderItem={({ item }) => {
           const { record, accCount, isFull, expiryInfo } = item;
           const statusColor = isFull ? '#EF4444' : '#10B981';
+          const isUrgentOrExpired =
+            expiryInfo?.tone === 'expired' || expiryInfo?.tone === 'urgent';
+          const showQuickTopUp =
+            isUrgentOrExpired || expiryInfo?.tone === 'soon';
 
           return (
             <Pressable
@@ -579,15 +652,15 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                       <View
                         style={[
                           styles.expiryPill,
-                          expiryInfo.tone === 'expired' && styles.expiryExpired,
+                          isUrgentOrExpired && styles.expiryExpired,
                           expiryInfo.tone === 'soon' && styles.expirySoon,
                         ]}
                       >
                         <Ionicons
-                          name="calendar-outline"
+                          name={isUrgentOrExpired ? 'alert-circle-outline' : 'calendar-outline'}
                           size={11}
                           color={
-                            expiryInfo.tone === 'expired'
+                            isUrgentOrExpired
                               ? '#F87171'
                               : expiryInfo.tone === 'soon'
                                 ? '#FBBF24'
@@ -597,7 +670,7 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                         <Text
                           style={[
                             styles.expiryText,
-                            expiryInfo.tone === 'expired' && { color: '#FCA5A5' },
+                            isUrgentOrExpired && { color: '#FCA5A5', fontWeight: '800' },
                             expiryInfo.tone === 'soon' && { color: '#FDE68A' },
                           ]}
                         >
@@ -605,7 +678,55 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                         </Text>
                       </View>
                     )}
+
+                    {record.lastTopUpAt && (
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 3,
+                          backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                          borderWidth: 1,
+                          borderColor: 'rgba(16, 185, 129, 0.35)',
+                          paddingHorizontal: 6,
+                          paddingVertical: 2,
+                          borderRadius: 6,
+                        }}
+                      >
+                        <Ionicons name="checkmark-circle" size={11} color="#34D399" />
+                        <Text style={{ color: '#6EE7B7', fontSize: 10, fontWeight: '700' }}>
+                          Đã nạp {formatShortDayMonth(record.lastTopUpAt)}
+                        </Text>
+                      </View>
+                    )}
                   </View>
+
+                  {showQuickTopUp && (
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        void handleTopUpSim(item);
+                      }}
+                      style={{
+                        alignSelf: 'flex-start',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        marginTop: 7,
+                        backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                        borderWidth: 1,
+                        borderColor: '#10B981',
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Ionicons name="cash-outline" size={13} color="#34D399" />
+                      <Text style={{ color: '#34D399', fontSize: 11, fontWeight: '800' }}>
+                        Đã nạp tiền (+30 ngày)
+                      </Text>
+                    </Pressable>
+                  )}
                 </View>
 
                 <View style={styles.rowActions}>
@@ -747,6 +868,22 @@ export const PhoneManagerScreen: React.FC<PhoneManagerScreenProps> = ({
                   ))}
                 </View>
               )}
+
+              <Pressable
+                onPress={() => void handleTopUpSim(checkedStatus)}
+                style={[
+                  styles.garenaCheckWideBtn,
+                  { backgroundColor: '#10B981', marginBottom: 8 },
+                ]}
+              >
+                <Ionicons name="cash-outline" size={16} color="#0B1120" />
+                <Text style={styles.garenaCheckWideText}>
+                  Đã nạp tiền (+30 ngày)
+                  {checkedStatus.record.lastTopUpAt
+                    ? ` • Đã nạp ${formatShortDayMonth(checkedStatus.record.lastTopUpAt)}`
+                    : ''}
+                </Text>
+              </Pressable>
 
               <Pressable
                 onPress={() => {

@@ -24,7 +24,7 @@ import { AccountFormModal } from './src/components/AccountFormModal';
 import { GameHubScreen } from './src/components/GameHubScreen';
 import { GoogleAuthModal } from './src/components/GoogleAuthModal';
 import { LockScreen } from './src/components/LockScreen';
-import { PhoneManagerScreen } from './src/components/PhoneManagerScreen';
+import { PhoneFilter, PhoneManagerScreen } from './src/components/PhoneManagerScreen';
 import { SettingsModal } from './src/components/SettingsModal';
 import { SkinCheckerScreen } from './src/components/SkinCheckerScreen';
 import { UpdateModal } from './src/components/UpdateModal';
@@ -35,6 +35,7 @@ import {
   fetchAndParseExcelFromGoogleLink,
   pickAndParseExcelFile,
 } from './src/services/excelService';
+import { syncSimExpiryNotifications } from './src/services/notificationService';
 import {
   getBundledSkinCatalog,
   loadActiveSkinCatalog,
@@ -87,6 +88,7 @@ function VaultApp() {
   const [activeGame, setActiveGame] = useState<GameType | null>(null);
   const [skinCheckerActive, setSkinCheckerActive] = useState(false);
   const [phoneManagerActive, setPhoneManagerActive] = useState(false);
+  const [phoneInitialFilter, setPhoneInitialFilter] = useState<PhoneFilter>('all');
   const [formTargetGame, setFormTargetGame] = useState<GameType>('lienquan');
   const [formInitialBatchMode, setFormInitialBatchMode] = useState(false);
   const [vaultExcelModalVisible, setVaultExcelModalVisible] = useState(false);
@@ -234,6 +236,12 @@ function VaultApp() {
     const sub = AppState.addEventListener('change', handleAppStateChange);
     return () => sub.remove();
   }, [settings]);
+
+  // Tự động lập lịch thông báo cục bộ iOS cho 3 ngày cuối trước khi SIM hết hạn
+  useEffect(() => {
+    if (loading) return;
+    syncSimExpiryNotifications(phones).catch(() => {});
+  }, [phones, loading]);
 
   /**
    * Lưu kho chính + TỰ ĐỘNG HÓA ĐỒNG BỘ SĐT THỜI GIAN THỰC + TỰ ĐỘNG SAO LƯU NGẦM.
@@ -744,11 +752,15 @@ function VaultApp() {
           accounts={accounts}
           settings={settings}
           nowMs={nowMs}
+          initialFilter={phoneInitialFilter}
           onSavePhone={handleSavePhoneRecord}
           onDeletePhone={handleDeletePhoneRecord}
           onImportExcelBundle={handleImportExcelBundle}
           onUpdateSettings={handleUpdateSettings}
-          onBack={() => setPhoneManagerActive(false)}
+          onBack={() => {
+            setPhoneManagerActive(false);
+            setPhoneInitialFilter('all');
+          }}
           onToast={showToast}
         />
       ) : skinCheckerActive ? (
@@ -770,7 +782,7 @@ function VaultApp() {
           onToast={showToast}
         />
       ) : activeGame === null ? (
-        /* MÀN HÌNH PHÂN LUỒNG 2 TỰA GAME NGAY TỪ ĐẦU */
+        /* MÀN HÌNH SẢNH CHÍNH LIÊN QUÂN MOBILE */
         <GameHubScreen
           accounts={accounts}
           phones={phones}
@@ -794,7 +806,14 @@ function VaultApp() {
             setFormVisible(true);
           }}
           onOpenSkinChecker={() => setSkinCheckerActive(true)}
-          onOpenPhoneManager={() => setPhoneManagerActive(true)}
+          onOpenPhoneManager={() => {
+            setPhoneInitialFilter('all');
+            setPhoneManagerActive(true);
+          }}
+          onOpenExpiringPhones={() => {
+            setPhoneInitialFilter('expiring');
+            setPhoneManagerActive(true);
+          }}
           onOpenSettings={() => setSettingsVisible(true)}
           onOpenGoogle={() => {
             setIsFirstOnboarding(false);

@@ -239,57 +239,133 @@ export function detectVietnameseCarrier(phone: string): string {
 }
 
 /**
- * Tính trạng thái ngày hết hạn SIM (VD: "28/12/2026" hoặc "28/12").
+ * Phân tích chuỗi ngày hết hạn SIM (VD: "28/12/2026" hoặc "28/12") về mốc UTC 00:00 và chuỗi chuẩn hóa.
  */
-export function getSimExpiryStatus(
+export function parseSimExpiryDateUtc(
   expiryDate?: string,
   nowMs: number = Date.now()
-): { text: string; tone: 'ok' | 'soon' | 'expired'; diffDays?: number } | null {
+): { targetUtc: number; formatted: string } | null {
   if (!expiryDate || !expiryDate.trim()) return null;
   const trimmed = expiryDate.trim();
   const fullMatch = trimmed.match(/^(\d{1,2})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{2,4})$/);
   const shortMatch = trimmed.match(/^(\d{1,2})\s*[/-]\s*(\d{1,2})$/);
-
-  let targetUtc: number | null = null;
-  let formatted = trimmed;
 
   if (fullMatch) {
     const d = parseInt(fullMatch[1], 10);
     const m = parseInt(fullMatch[2], 10);
     let y = parseInt(fullMatch[3], 10);
     if (y < 100) y += 2000;
-    targetUtc = Date.UTC(y, m - 1, d);
-    formatted = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
-  } else if (shortMatch) {
+    if (d < 1 || d > 31 || m < 1 || m > 12) return null;
+    return {
+      targetUtc: Date.UTC(y, m - 1, d),
+      formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
+    };
+  }
+
+  if (shortMatch) {
     const d = parseInt(shortMatch[1], 10);
     const m = parseInt(shortMatch[2], 10);
+    if (d < 1 || d > 31 || m < 1 || m > 12) return null;
     const now = new Date(nowMs);
-    targetUtc = Date.UTC(now.getFullYear(), m - 1, d);
+    let targetUtc = Date.UTC(now.getFullYear(), m - 1, d);
     if (targetUtc < nowMs - 60 * 86_400_000) {
       targetUtc = Date.UTC(now.getFullYear() + 1, m - 1, d);
     }
-    formatted = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+    const targetDate = new Date(targetUtc);
+    return {
+      targetUtc,
+      formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${targetDate.getUTCFullYear()}`,
+    };
   }
 
-  if (targetUtc === null) {
-    return { text: `HSD: ${trimmed}`, tone: 'ok' };
+  return null;
+}
+
+/**
+ * Gia hạn ngày hết hạn SIM thêm N ngày (mặc định +30 ngày khi đã nạp tiền).
+ * - Nếu SIM còn hạn: cộng thêm 30 ngày vào ngày hết hạn hiện tại.
+ * - Nếu SIM đã quá hạn hoặc chưa có ngày: cộng thêm 30 ngày tính từ hôm nay.
+ */
+export function addDaysToSimExpiryDate(
+  expiryDate?: string,
+  daysToAdd: number = 30,
+  nowMs: number = Date.now()
+): string {
+  const now = new Date(nowMs);
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const parsed = parseSimExpiryDateUtc(expiryDate, nowMs);
+  const baseUtc = parsed && parsed.targetUtc > todayUtc ? parsed.targetUtc : todayUtc;
+  const nextDate = new Date(baseUtc + daysToAdd * 86_400_000);
+  const dd = String(nextDate.getUTCDate()).padStart(2, '0');
+  const mm = String(nextDate.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = nextDate.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+/**
+ * Tính trạng thái ngày hết hạn SIM (VD: "28/12/2026" hoặc "28/12").
+ * Đánh dấu `isUrgent3Days = true` khi còn <= 3 ngày hoặc đã hết hạn để bật cảnh báo & thông báo.
+ */
+export function getSimExpiryStatus(
+  expiryDate?: string,
+  nowMs: number = Date.now()
+): {
+  text: string;
+  tone: 'ok' | 'soon' | 'urgent' | 'expired';
+  diffDays?: number;
+  targetUtc?: number;
+  isUrgent3Days?: boolean;
+} | null {
+  if (!expiryDate || !expiryDate.trim()) return null;
+  const trimmed = expiryDate.trim();
+  const parsed = parseSimExpiryDateUtc(trimmed, nowMs);
+
+  if (!parsed) {
+    return { text: `HSD: ${trimmed}`, tone: 'ok', isUrgent3Days: false };
   }
 
+  const { targetUtc, formatted } = parsed;
   const now = new Date(nowMs);
   const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const diffDays = Math.round((targetUtc - todayUtc) / 86_400_000);
 
   if (diffDays < 0) {
-    return { text: `Hết hạn ${formatted}`, tone: 'expired', diffDays };
+    return {
+      text: `Quá hạn ${Math.abs(diffDays)} ngày (${formatted})`,
+      tone: 'expired',
+      diffDays,
+      targetUtc,
+      isUrgent3Days: true,
+    };
+  }
+  if (diffDays <= 3) {
+    return {
+      text:
+        diffDays === 0
+          ? `Hết hạn HÔM NAY (${formatted})`
+          : `Còn ${diffDays} ngày (${formatted})`,
+      tone: 'urgent',
+      diffDays,
+      targetUtc,
+      isUrgent3Days: true,
+    };
   }
   if (diffDays <= 14) {
     return {
-      text: diffDays === 0 ? `Hết hạn hôm nay (${formatted})` : `Còn ${diffDays} ngày (${formatted})`,
+      text: `Còn ${diffDays} ngày (${formatted})`,
       tone: 'soon',
       diffDays,
+      targetUtc,
+      isUrgent3Days: false,
     };
   }
-  return { text: `${formatted} (còn ${diffDays} ngày)`, tone: 'ok', diffDays };
+  return {
+    text: `${formatted} (còn ${diffDays} ngày)`,
+    tone: 'ok',
+    diffDays,
+    targetUtc,
+    isUrgent3Days: false,
+  };
 }
 
 /**
